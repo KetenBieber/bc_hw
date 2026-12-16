@@ -35,6 +35,10 @@ public:
   [[nodiscard]] static bool Bind(TIM_HandleTypeDef *htim, void *context,
                                  Callback callback) noexcept;
 
+  // Exclusive timer owner without update interrupts (e.g. PWM).
+  [[nodiscard]] static bool Reserve(TIM_HandleTypeDef *htim,
+                                    void *owner) noexcept;
+
   /** Removes a binding only when both the timer and owner match. */
   [[nodiscard]] static bool Unbind(TIM_HandleTypeDef *htim,
                                    const void *context) noexcept;
@@ -43,6 +47,7 @@ public:
   static void Dispatch(TIM_HandleTypeDef *htim) noexcept;
 
 private:
+  static bool Claim(TIM_HandleTypeDef *, void *, Callback) noexcept;
   struct Slot {
     TIM_TypeDef *instance{nullptr};
     void *context{nullptr};

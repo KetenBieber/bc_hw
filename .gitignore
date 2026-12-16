@@ -2,3 +2,10 @@ build
 mx.scratch
 !.settings
 .vscode
+.agent
+.serena
+tests
+.clangd
+.mxproject
+AGENTS.md
+CMakePresets.json

@@ -15,23 +15,25 @@
 
 #include <limits>
 
-bool DWTInterface::Init(std::uint32_t cpu_frequency_hz) noexcept {
-  initialized_ = false;
+BspStatus DWTInterface::Init(std::uint32_t cpu_frequency_hz) noexcept {
 
   if (cpu_frequency_hz == 0U) {
     cpu_frequency_hz = HAL_RCC_GetHCLKFreq();
   }
 
   if (cpu_frequency_hz == 0U) {
-    return false;
+    return BspStatus::InvalidConfiguration;
   }
+  if (IsInitialized())
+    return cpu_frequency_hz == cpu_frequency_hz_ ? BspStatus::Ok
+                                                 : BspStatus::Busy;
 
   // Cortex-M3 requires trace access before the DWT registers can be used.
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
   __DSB();
 
   if ((DWT->CTRL & DWT_CTRL_NOCYCCNT_Msk) != 0U) {
-    return false;
+    return BspStatus::HardwareError;
   }
 
   DWT->CTRL &= ~DWT_CTRL_CYCCNTENA_Msk;
@@ -41,14 +43,14 @@ bool DWTInterface::Init(std::uint32_t cpu_frequency_hz) noexcept {
   __ISB();
 
   if ((DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0U) {
-    return false;
+    return BspStatus::HardwareError;
   }
 
   cpu_frequency_hz_ = cpu_frequency_hz;
   wrap_count_ = 0U;
   last_cycle_count_ = DWT->CYCCNT;
   initialized_ = true;
-  return true;
+  return BspStatus::Ok;
 }
 
 bool DWTInterface::IsInitialized() const noexcept {
@@ -63,7 +65,7 @@ std::uint64_t DWTInterface::GetCycleCount64() noexcept {
   return CaptureCycleCount();
 }
 
-float DWTInterface::GetDeltaT(std::uint32_t &last_cycle) noexcept {
+float DWTInterface::GetDeltaSeconds(std::uint32_t &last_cycle) noexcept {
   if (!initialized_) {
     return 0.0F;
   }
@@ -78,7 +80,7 @@ float DWTInterface::GetDeltaT(std::uint32_t &last_cycle) noexcept {
          static_cast<float>(cpu_frequency_hz_);
 }
 
-double DWTInterface::GetDeltaT64(std::uint32_t &last_cycle) noexcept {
+double DWTInterface::GetDeltaSecondsDouble(std::uint32_t &last_cycle) noexcept {
   if (!initialized_) {
     return 0.0;
   }
@@ -139,7 +141,7 @@ std::uint64_t DWTInterface::GetTimelineMicroseconds() noexcept {
          (remainder_cycles * 1000000ULL) / cpu_frequency_hz_;
 }
 
-void DWTInterface::Delay(float seconds) const noexcept {
+void DWTInterface::DelaySeconds(float seconds) const noexcept {
   if (!initialized_ || !(seconds > 0.0F)) {
     return;
   }

@@ -12,6 +12,8 @@ enum class BspStatus : std::uint8_t {
   Busy,
   Timeout,
   HardwareError,
+  NoAck,
+  DeviceMismatch,
 };
 
 [[nodiscard]] constexpr bool IsOk(BspStatus status) noexcept {

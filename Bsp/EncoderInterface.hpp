@@ -25,12 +25,14 @@
  * CubeMX must configure the timer encoder mode, both GPIO channels, input
  * polarity/filtering, prescaler, ARR and the timer IRQ before Init() is called.
  * The generated IRQ handler must call HAL_TIM_IRQHandler(). One hardware timer
- * may be owned by only one EncoderInstance, and no other module may start that
+ * may be owned by only one EncoderInterface, and no other module may start that
  * timer or modify CNT while the instance is in use.
  *
+ * Read from the foreground, never by preempting HAL's update handler.
+ * UIF records only one wrap. Service it before another wrap or reversal.
  * 使用编码器模式推荐将ARR设置为最大
  */
-class EncoderInstance final {
+class EncoderInterface final {
 public:
   /**
    * @brief Stores the HAL handle without touching the peripheral.
@@ -38,16 +40,21 @@ public:
    * This constructor is safe for global objects. Init() must be called after
    * the corresponding MX_TIMx_Init().
    */
-  explicit EncoderInstance(TIM_HandleTypeDef *htim) noexcept;
+  explicit EncoderInterface(TIM_HandleTypeDef *htim) noexcept;
 
-  EncoderInstance(const EncoderInstance &) = delete;
-  EncoderInstance &operator=(const EncoderInstance &) = delete;
-  EncoderInstance(EncoderInstance &&) = delete;
-  EncoderInstance &operator=(EncoderInstance &&) = delete;
+  EncoderInterface(const EncoderInterface &) = delete;
+  EncoderInterface &operator=(const EncoderInterface &) = delete;
+  EncoderInterface(EncoderInterface &&) = delete;
+  EncoderInterface &operator=(EncoderInterface &&) = delete;
 
   /** Must be called after the corresponding MX_TIMx_Init(). */
   [[nodiscard]] BspStatus Init() noexcept;
 
+  // Foreground only. Repeated Init/Start/Stop preserve state.
+  ~EncoderInterface();
+  [[nodiscard]] BspStatus DeInit() noexcept;
+  [[nodiscard]] bool IsInitialized() const noexcept { return initialized_; }
+  [[nodiscard]] bool IsRunning() const noexcept { return started_; }
   [[nodiscard]] BspStatus Start() noexcept;
 
   [[nodiscard]] BspStatus Stop() noexcept;
@@ -89,4 +96,4 @@ private:
 };
 
 static_assert(std::atomic<std::int32_t>::is_always_lock_free,
-              "EncoderInstance requires lock-free int32 atomics");
+              "EncoderInterface requires lock-free int32 atomics");

@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include "BspStatus.hpp"
 #include "stm32f1xx_hal.h"
 
 #include <cstdint>
@@ -27,8 +28,8 @@
  * 因此最大计数范围32bit(4294967296) x 1/72000000 = 59.6523秒
  * 类中维护DWT的64消圈是CaptureCycleCount(),用户需要主动的去调用包含CaptureCycleCount()的接口来维持一下计数器
  * GetCycleCount64()
- * GetDeltaT()
- * GetDeltaT64()
+ * GetDeltaSeconds()
+ * GetDeltaSecondsDouble()
  * GetSystemTime()
  * GetTimelineSeconds()
  * GetTimelineMilliseconds()
@@ -55,9 +56,9 @@ public:
   /**
    * @brief Enables and resets CYCCNT and establishes a new time origin.
    * @param cpu_frequency_hz Core clock frequency in Hz. Pass 0 to use HCLK.
-   * @return true when the Cortex-M3 cycle counter was enabled successfully.
+   * @return Ok on success. A different frequency while running returns Busy.
    */
-  [[nodiscard]] bool Init(std::uint32_t cpu_frequency_hz = 0U) noexcept;
+  [[nodiscard]] BspStatus Init(std::uint32_t cpu_frequency_hz = 0U) noexcept;
 
   [[nodiscard]] bool IsInitialized() const noexcept;
 
@@ -70,10 +71,10 @@ public:
    *
    * The elapsed interval must be shorter than one 32-bit CYCCNT wrap.
    */
-  [[nodiscard]] float GetDeltaT(std::uint32_t &last_cycle) noexcept;
+  [[nodiscard]] float GetDeltaSeconds(std::uint32_t &last_cycle) noexcept;
 
-  /** Double-precision variant of GetDeltaT(). */
-  [[nodiscard]] double GetDeltaT64(std::uint32_t &last_cycle) noexcept;
+  /** Double-precision variant of GetDeltaSeconds(). */
+  [[nodiscard]] double GetDeltaSecondsDouble(std::uint32_t &last_cycle) noexcept;
 
   [[nodiscard]] TimeUnit GetSystemTime() noexcept;
 
@@ -84,7 +85,7 @@ public:
   [[nodiscard]] std::uint64_t GetTimelineMicroseconds() noexcept;
 
   /** Busy-waits for the requested number of seconds. */
-  void Delay(float seconds) const noexcept;
+  void DelaySeconds(float seconds) const noexcept;
 
   /** Busy-waits for the requested number of milliseconds. */
   void DelayMilliseconds(std::uint32_t milliseconds) const noexcept;

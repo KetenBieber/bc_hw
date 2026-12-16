@@ -18,8 +18,16 @@ TimUpdateRouter::Slot TimUpdateRouter::slots_[TimUpdateRouter::kSlotCount]{};
 // 绑定定时器和回调，细节关闭中断操作，因为Router可能正在ISR中读取Slot，而主线程同时修改Slot，设置临界区
 bool TimUpdateRouter::Bind(TIM_HandleTypeDef *htim, void *context,
                            Callback callback) noexcept {
-  if ((htim == nullptr) || (htim->Instance == nullptr) ||
-      (context == nullptr) || (callback == nullptr)) {
+  return callback && Claim(htim, context, callback);
+}
+
+bool TimUpdateRouter::Reserve(TIM_HandleTypeDef *htim, void *owner) noexcept {
+  return Claim(htim, owner, nullptr);
+}
+
+bool TimUpdateRouter::Claim(TIM_HandleTypeDef *htim, void *context,
+                            Callback callback) noexcept {
+  if (!htim || !htim->Instance || !context) {
     return false;
   }
 

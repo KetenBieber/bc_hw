@@ -15,29 +15,63 @@
 
 #include "TimUpdateRouter.hpp"
 
-namespace {
+#include "HalStatus.hpp"
 
-[[nodiscard]] BspStatus FromHalStatus(HAL_StatusTypeDef status) noexcept {
-  switch (status) {
-  case HAL_OK:
-    return BspStatus::Ok;
-  case HAL_BUSY:
-    return BspStatus::Busy;
-  case HAL_TIMEOUT:
-    return BspStatus::Timeout;
-  case HAL_ERROR:
-  default:
-    return BspStatus::HardwareError;
+TimerInterface::~TimerInterface() {
+  // Never leave a callback referring to a destroyed object, even on HAL
+  // failure.
+  if (!IsOk(DeInit())) {
+    __HAL_TIM_DISABLE_IT(htim_, TIM_IT_UPDATE);
+    (void)TimUpdateRouter::Unbind(htim_, this);
   }
 }
 
-} // namespace
+BspStatus TimerInterface::DeInit() noexcept {
+  if (!initialized_)
+    return BspStatus::Ok;
+  const auto status = Stop();
+  if (!IsOk(status))
+    return status;
+  if (!TimUpdateRouter::Unbind(htim_, this))
+    return BspStatus::ResourceConflict;
+  initialized_ = false;
+  return BspStatus::Ok;
+}
 
 TimerInterface::TimerInterface(TIM_HandleTypeDef *htim, UpdateCallback callback,
                                void *context) noexcept
     : htim_(htim), callback_(callback), callback_context_(context) {}
 
+BspStatus
+TimerInterface::ValidateUpdateRate(std::uint32_t expected_hz) const noexcept {
+  if (!htim_ || !htim_->Instance || expected_hz == 0U) {
+    return BspStatus::InvalidArgument;
+  }
+
+  const auto *tim = htim_->Instance;
+  if (!IS_TIM_INSTANCE(tim) ||
+      (tim->CR1 & (TIM_CR1_DIR | TIM_CR1_CMS | TIM_CR1_OPM | TIM_CR1_UDIS)) ||
+      (tim->SMCR & (TIM_SMCR_SMS | TIM_SMCR_ECE))) {
+    return BspStatus::InvalidConfiguration;
+  }
+
+  // STM32F103xB: TIM1 uses APB2, TIM2-4 use APB1. A divided APB
+  // supplies twice PCLK to its timers.
+  const bool advanced = IS_TIM_ADVANCED_INSTANCE(tim);
+  const auto pclk = advanced ? HAL_RCC_GetPCLK2Freq() : HAL_RCC_GetPCLK1Freq();
+  const auto timer_hz = pclk == HAL_RCC_GetHCLKFreq() ? pclk : 2U * pclk;
+  const auto ticks = (tim->PSC + 1ULL) * (tim->ARR + 1ULL) *
+                     (advanced ? tim->RCR + 1ULL : 1ULL);
+  if (tim->ARR == 0U || timer_hz % expected_hz != 0U ||
+      timer_hz / expected_hz != ticks) {
+    return BspStatus::InvalidConfiguration;
+  }
+  return BspStatus::Ok;
+}
+
 BspStatus TimerInterface::Init() noexcept {
+  if (initialized_)
+    return BspStatus::Ok;
   if ((htim_ == nullptr) || (htim_->Instance == nullptr)) {
     return BspStatus::InvalidArgument;
   }
@@ -88,13 +122,12 @@ BspStatus TimerInterface::Stop() noexcept {
 }
 
 std::uint32_t TimerInterface::GetRawCount() const noexcept {
-  return (htim_ != nullptr)
-             ? static_cast<std::uint32_t>(__HAL_TIM_GET_COUNTER(htim_))
-             : 0U;
+  return initialized_ ? static_cast<std::uint32_t>(__HAL_TIM_GET_COUNTER(htim_))
+                      : 0U;
 }
 
 std::uint64_t TimerInterface::GetPeriodTicks() const noexcept {
-  return (htim_ != nullptr)
+  return initialized_
              ? static_cast<std::uint64_t>(__HAL_TIM_GET_AUTORELOAD(htim_)) +
                    1ULL
              : 0ULL;

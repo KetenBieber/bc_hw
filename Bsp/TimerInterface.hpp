@@ -38,9 +38,19 @@ public:
   TimerInterface(TimerInterface &&) = delete;
   TimerInterface &operator=(TimerInterface &&) = delete;
 
+  /** After MX init, before Start. Requires a free-running internal up-counter.
+   */
+  [[nodiscard]] BspStatus
+  ValidateUpdateRate(std::uint32_t expected_hz) const noexcept;
+
   /** Registers this instance with the shared TIM update router. */
   [[nodiscard]] BspStatus Init() noexcept;
 
+  // Foreground only. Repeated Init/Start/Stop preserve state.
+  ~TimerInterface();
+  [[nodiscard]] BspStatus DeInit() noexcept;
+  [[nodiscard]] bool IsInitialized() const noexcept { return initialized_; }
+  [[nodiscard]] bool IsRunning() const noexcept { return started_; }
   [[nodiscard]] BspStatus Start() noexcept;
 
   [[nodiscard]] BspStatus Stop() noexcept;

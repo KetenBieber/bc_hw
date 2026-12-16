@@ -15,56 +15,64 @@
 
 #include "TimUpdateRouter.hpp"
 
-namespace {
+#include "HalStatus.hpp"
 
-[[nodiscard]] BspStatus FromHalStatus(HAL_StatusTypeDef status) noexcept {
-  switch (status) {
-  case HAL_OK:
-    return BspStatus::Ok;
-  case HAL_BUSY:
-    return BspStatus::Busy;
-  case HAL_TIMEOUT:
-    return BspStatus::Timeout;
-  case HAL_ERROR:
-  default:
-    return BspStatus::HardwareError;
+EncoderInterface::~EncoderInterface() {
+  // Never leave a callback referring to a destroyed object, even on HAL
+  // failure.
+  if (!IsOk(DeInit())) {
+    __HAL_TIM_DISABLE_IT(htim_, TIM_IT_UPDATE);
+    (void)TimUpdateRouter::Unbind(htim_, this);
   }
 }
 
-} // namespace
+BspStatus EncoderInterface::DeInit() noexcept {
+  if (!initialized_)
+    return BspStatus::Ok;
+  const auto status = Stop();
+  if (!IsOk(status))
+    return status;
+  if (!TimUpdateRouter::Unbind(htim_, this))
+    return BspStatus::ResourceConflict;
+  initialized_ = false;
+  return BspStatus::Ok;
+}
 
-EncoderInstance::EncoderInstance(TIM_HandleTypeDef *htim) noexcept
+EncoderInterface::EncoderInterface(TIM_HandleTypeDef *htim) noexcept
     : htim_(htim) {}
 
-BspStatus EncoderInstance::Init() noexcept {
+BspStatus EncoderInterface::Init() noexcept {
+  if (initialized_)
+    return BspStatus::Ok;
   if ((htim_ == nullptr) || (htim_->Instance == nullptr)) {
     return BspStatus::InvalidArgument;
   }
 
-  // MX_TIMx_Init() has completed, so it is now safe to read ARR.
+  // CNT 从 0 数到 ARR，含两端。当前 ARR=65535，每 65536 个计数回绕一次。
   counter_period_ =
       static_cast<std::uint64_t>(__HAL_TIM_GET_AUTORELOAD(htim_)) + 1ULL;
 
   if (counter_period_ < 2ULL) {
+    // 非法配置
     return BspStatus::InvalidConfiguration;
   }
 
-  if (!TimUpdateRouter::Bind(htim_, this, &EncoderInstance::RouteUpdate)) {
+  if (!TimUpdateRouter::Bind(htim_, this, &EncoderInterface::RouteUpdate)) {
     return BspStatus::ResourceConflict;
   }
-
+  // 记录定时器的净回绕次数，与电机转了几圈无关。
   wrap_count_.store(0, std::memory_order_relaxed);
+  // 初始软件零点与 CNT 清零时的位置一致。
   zero_offset_ = 0;
 
-  // Establish deterministic runtime state without reconfiguring the timer.
+  // 保留 CubeMX 的模式和分频配置，清零计数和更新标志
   __HAL_TIM_SET_COUNTER(htim_, 0U);
   __HAL_TIM_CLEAR_FLAG(htim_, TIM_FLAG_UPDATE);
-
   initialized_ = true;
-  return Start();
+  return BspStatus::Ok;
 }
 
-BspStatus EncoderInstance::Start() noexcept {
+BspStatus EncoderInterface::Start() noexcept {
   if (!initialized_) {
     return BspStatus::NotInitialized;
   }
@@ -88,41 +96,57 @@ BspStatus EncoderInstance::Start() noexcept {
   return BspStatus::Ok;
 }
 
-BspStatus EncoderInstance::Stop() noexcept {
+BspStatus EncoderInterface::Stop() noexcept {
   if (!initialized_) {
     return BspStatus::NotInitialized;
   }
 
-  __HAL_TIM_DISABLE_IT(htim_, TIM_IT_UPDATE);
-
-  const HAL_StatusTypeDef status = HAL_TIM_Encoder_Stop(htim_, TIM_CHANNEL_ALL);
-
-  if (status == HAL_OK) {
-    started_ = false;
+  if (!started_) {
+    return BspStatus::Ok;
   }
-
+  __HAL_TIM_DISABLE_IT(htim_, TIM_IT_UPDATE);
+  const HAL_StatusTypeDef status = HAL_TIM_Encoder_Stop(htim_, TIM_CHANNEL_ALL);
+  if (status == HAL_OK) {
+    // 停表后结算最后一次溢出，避免 Start 清除 UIF 时丢失计数。
+    if (__HAL_TIM_GET_FLAG(htim_, TIM_FLAG_UPDATE) != RESET) {
+      __HAL_TIM_CLEAR_FLAG(htim_, TIM_FLAG_UPDATE);
+      OnUpdateInterrupt();
+    }
+    started_ = false;
+  } else {
+    __HAL_TIM_ENABLE_IT(htim_, TIM_IT_UPDATE);
+  }
   return FromHalStatus(status);
 }
 
-std::int64_t EncoderInstance::GetAbsoluteCount() const noexcept {
+std::int64_t EncoderInterface::GetAbsoluteCount() const noexcept {
+  // 从本次初始化开始累计，调用 SetZero 不会改变这个值。
   return ReadExtendedCount();
 }
 
-std::int64_t EncoderInstance::GetCount() const noexcept {
-  return ReadExtendedCount() - zero_offset_;
+std::int64_t EncoderInterface::GetCount() const noexcept {
+  // 减去最近一次 SetZero 记下的位置，反向越过零点时结果为负。
+  return initialized_ ? ReadExtendedCount() - zero_offset_ : 0;
 }
 
-std::uint32_t EncoderInstance::GetRawCount() const noexcept {
+std::uint32_t EncoderInterface::GetRawCount() const noexcept {
+  if (!initialized_)
+    return 0;
+  // 只读硬件 CNT，跨过计数边界时数值会跳变。
   return static_cast<std::uint32_t>(__HAL_TIM_GET_COUNTER(htim_));
 }
 
-void EncoderInstance::SetZero() noexcept { zero_offset_ = ReadExtendedCount(); }
-
-void EncoderInstance::RouteUpdate(void *context) noexcept {
-  static_cast<EncoderInstance *>(context)->OnUpdateInterrupt();
+void EncoderInterface::SetZero() noexcept {
+  // 将当前编码值作为零点
+  zero_offset_ = ReadExtendedCount();
 }
 
-void EncoderInstance::OnUpdateInterrupt() noexcept {
+void EncoderInterface::RouteUpdate(void *context) noexcept {
+  static_cast<EncoderInterface *>(context)->OnUpdateInterrupt();
+}
+
+void EncoderInterface::OnUpdateInterrupt() noexcept {
+  // 正向 65535 → 0 时加一次，反向 0 → 65535 时减一次。
   if (__HAL_TIM_IS_TIM_COUNTING_DOWN(htim_)) {
     wrap_count_.fetch_sub(1, std::memory_order_relaxed);
   } else {
@@ -130,25 +154,25 @@ void EncoderInstance::OnUpdateInterrupt() noexcept {
   }
 }
 
-std::int64_t EncoderInstance::ReadExtendedCount() const noexcept {
-  // This must run where the timer update IRQ can execute. If UIF is pending
-  // while that IRQ is disabled, waiting for a consistent snapshot cannot end.
-  for (;;) {
-    const std::int32_t high_before =
-        wrap_count_.load(std::memory_order_relaxed);
-
-    const std::uint32_t low =
-        static_cast<std::uint32_t>(__HAL_TIM_GET_COUNTER(htim_));
-
-    const bool update_pending =
-        (__HAL_TIM_GET_FLAG(htim_, TIM_FLAG_UPDATE) != RESET);
-
-    const std::int32_t high_after = wrap_count_.load(std::memory_order_relaxed);
-
-    if ((high_before == high_after) && !update_pending) {
-      return static_cast<std::int64_t>(high_before) *
-                 static_cast<std::int64_t>(counter_period_) +
-             static_cast<std::int64_t>(low);
-    }
+std::int64_t EncoderInterface::ReadExtendedCount() const noexcept {
+  if (!initialized_) {
+    return 0;
   }
+
+  // 累计计数 = 净回绕次数 × (ARR + 1) + CNT。
+  // 例如从 0 反转一格，CNT 变为 65535，累计值为 -1 × 65536 + 65535 = -1。
+  // 短暂屏蔽中断，避免读到旧的回绕次数和中断处理后的 CNT。硬件仍在计数。
+  const auto saved_primask = __get_PRIMASK();
+  __disable_irq();
+  std::int64_t wraps = wrap_count_.load(std::memory_order_relaxed);
+  auto low = GetRawCount();
+  if (__HAL_TIM_GET_FLAG(htim_, TIM_FLAG_UPDATE) != RESET) {
+    // UIF 置位表示硬件已回绕，软件还没记账。第一次读数可能在回绕前。
+    // UIF 只能表示有事件，须在再次回绕或换向前处理，才能正确判定方向。
+    low = GetRawCount();
+    // 仅读取快照，不清 UIF，后续由 ISR 或 Stop 正式结算。
+    wraps += __HAL_TIM_IS_TIM_COUNTING_DOWN(htim_) ? -1 : 1;
+  }
+  __set_PRIMASK(saved_primask);
+  return wraps * static_cast<std::int64_t>(counter_period_) + low;
 }
