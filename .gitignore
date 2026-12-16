@@ -1,11 +1,15 @@
 build
 mx.scratch
-!.settings
+.settings
 .vscode
 .agent
 .serena
 tests
+tools
 .clangd
 .mxproject
 AGENTS.md
 CMakePresets.json
+bc_hw.jdebug
+bc_hw.jdebug.user
+
