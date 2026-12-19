@@ -12,6 +12,7 @@ struct ImuData {
   std::uint32_t init_attempts{}, samples{}, busy{}, errors{};
   std::uint32_t read_us{}, max_read_us{}, interval_us{};
   std::uint64_t last_ok_us{};
+  std::uint32_t coalesced{};
 };
 
 class ImuSampler final {
@@ -23,7 +24,7 @@ public:
 
 private:
   MPU6050<HardwareI2C> &sensor_;
-  bool pending_{};
-  std::uint64_t begin_us_{};
-  std::uint32_t wait_start_ms_{};
+  bool pending_{};                // DMA 事务在途（BeginRead 已发、TakeRead 未完成）
+  std::uint64_t begin_us_{};      // 本笔事务起始 DWT 时刻，用于统计 read_us
+  std::uint32_t wait_start_ms_{}; // 最近一次初始化尝试的起点，配合上电/重试间隔
 };

@@ -28,8 +28,9 @@ public:
   MPU6050(const MPU6050 &) = delete;
   MPU6050 &operator=(const MPU6050 &) = delete;
   // App 须先完成供电启动等待和总线初始化。地址为未左移的 0x68 或 0x69。
-  // 成功后芯片按 100 Hz 采样，重复 Init 不访问总线。失败可完整重试。
-  [[nodiscard]] BspStatus Init() noexcept;
+  // 独立示例默认 100 Hz。500 Hz 档用 DLPF_CFG=2 和高有效 DRDY 脉冲。
+  enum class Profile { Poll100Hz, DataReady500Hz };
+  [[nodiscard]] BspStatus Init(Profile profile = Profile::Poll100Hz) noexcept;
   // 同步读取最新一帧，不保证逐帧交付。未初始化返回 NotInitialized。
   // Busy 表示总线忙或无新帧，稍后再试。仅 Ok 更新 sample，其他错误原样传递。
   [[nodiscard]] BspStatus Read(Sample &sample) noexcept;
@@ -45,6 +46,7 @@ private:
   bool pending_{false};
   Bus &bus_;
   const std::uint8_t address_;
+  Profile profile_{Profile::Poll100Hz};
   bool initialized_{false};
 };
 

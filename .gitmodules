@@ -1,0 +1,6 @@
+[submodule "third_party/Fusion"]
+	path = third_party/Fusion
+	url = https://github.com/xioTechnologies/Fusion.git
+[submodule "third_party/daqp"]
+	path = third_party/daqp
+	url = https://github.com/darnstrom/daqp.git

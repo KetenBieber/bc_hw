@@ -1,19 +1,40 @@
 #pragma once
-#include "GyroAttitude.hpp"
+#include "FusionAttitude.hpp"
 #include "ImuSampler.hpp"
 
-// 只在前台处理。每次轮询后调用一次，缺帧时只检查时间，不积分旧值。
+// 控制和估计均在前台，ISR 只通知。按值复制，避免跨帧混用角度和角速度。
 class GyroEstimator final {
 public:
-  void Update(const ImuData &imu, bool fresh, DWTInterface &clock) noexcept;
-
-  GyroAttitude::State attitude{};
-  GyroAttitude::SpecificForce force_g{}; // 按当前安装配置转换后的最新比力
-  bool mount_confirmed{}; // false 时仅作试算，不能据此确定车身正负号
-  std::uint32_t attitude_dt_ms{}, attitude_us{}, max_attitude_us{};
+  struct Snapshot {
+    FusionAttitude::State attitude{};
+    std::uint32_t timestamp_ms{}, sequence{};
+    bool mount_confirmed{};
+    // valid 表示估计可用。接入电机闭环还需确认安装轴向。
+    bool IsFresh(std::uint32_t now_ms) const noexcept {
+      return attitude.valid && now_ms - timestamp_ms <= 6;
+    }
+  };
+  void Update(const ImuData &imu, std::uint32_t sequence,
+              std::uint32_t timestamp_ms, DWTInterface &clock) noexcept;
+  [[nodiscard]] bool ReadForControl(Snapshot &out) const noexcept {
+    const auto current = Latest();
+    if (!current.attitude.valid || !current.mount_confirmed)
+      return false;
+    out = current;
+    return true;
+  }
+  [[nodiscard]] Snapshot Latest() const noexcept {
+    auto copy = latest_;
+    copy.attitude.valid = copy.IsFresh(HAL_GetTick());
+    return copy;
+  }
+  void Invalidate() noexcept { latest_.attitude.valid = false; }
+  // 调试观测：本次/峰值姿态估计耗时（µs）、已更新帧数、丢帧数。
+  std::uint32_t attitude_us{}, max_attitude_us{}, updates{}, gaps{};
 
 private:
-  GyroAttitude estimator_{};
-  std::uint32_t previous_frame_ms_{};
-  bool have_frame_{};
+  Snapshot latest_{};
+  FusionAttitude estimator_{};
 };
+
+extern GyroEstimator gyro;

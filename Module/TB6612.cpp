@@ -23,18 +23,17 @@ BspStatus TB6612::SetDrive(std::int16_t permille) noexcept {
     return BspStatus::NotInitialized;
   if (permille < -1000 || permille > 1000)
     return BspStatus::InvalidArgument;
-  const int direction = (permille > 0) - (permille < 0);
-  if (direction_ * direction < 0)
-    return BspStatus::Busy;
   const auto status =
       pwm_.SetDutyPermille(channel_, permille < 0 ? -permille : permille);
   if (!IsOk(status))
     return status;
-  const auto first = in1_.Write(direction > 0);
+  if (permille == 0)
+    return BspStatus::Ok;
+  // 先拉低非目标方向，再置目标方向。直接换向无需额外的零命令。
+  auto &inactive = permille > 0 ? in2_ : in1_;
+  auto &active = permille > 0 ? in1_ : in2_;
+  const auto first = inactive.Write(false);
   if (!IsOk(first))
     return first;
-  const auto second = in2_.Write(direction < 0);
-  if (IsOk(second))
-    direction_ = direction;
-  return second;
+  return active.Write(true);
 }

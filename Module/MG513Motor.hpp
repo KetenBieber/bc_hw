@@ -29,18 +29,32 @@ public:
   MG513Motor &operator=(const MG513Motor &) = delete;
   // Call after both dependencies are running. Repeated Init keeps the origin.
   [[nodiscard]] BspStatus Init() noexcept;
-  // dt_s 为距首次初始化或上次成功采样的实际秒数。采样延迟时不能固定传 0.01。
+  // 重新建立测速起点，保留位置原点。成功后单拍转速清零。
+  [[nodiscard]] BspStatus RebaseSpeed() noexcept;
+  // 上次成功采样的前进计数，相对 Init 原点。
+  [[nodiscard]] std::int64_t Count() const noexcept {
+    return ForwardDelta(previous_, origin_);
+  }
+  // dt_s 为距 Init、RebaseSpeed 或上次成功采样的实际秒数。
   // 成功后可读取输出轴累计圈数和本次区间平均转速，失败时保留上次结果。
   [[nodiscard]] BspStatus Update(float dt_s) noexcept;
   [[nodiscard]] BspStatus SetDrive(std::int16_t permille) noexcept;
-  [[nodiscard]] float PositionTurns() const noexcept { return turns_; }
+  [[nodiscard]] float PositionTurns() const noexcept {
+    return initialized_ ? static_cast<float>(Count()) / config_.counts_per_turn
+                        : 0.f;
+  }
   [[nodiscard]] float SpeedRpm() const noexcept { return rpm_; }
 
 private:
+  std::int64_t ForwardDelta(std::int64_t count,
+                            std::int64_t base) const noexcept {
+    return config_.reverse_encoder ? base - count : count - base;
+  }
+
   const Config config_;
   EncoderInterface &encoder_;
   TB6612 &driver_;
   bool initialized_{false};
   std::int64_t origin_{0}, previous_{0};
-  float turns_{0}, rpm_{0};
+  float rpm_{0};
 };

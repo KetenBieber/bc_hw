@@ -36,8 +36,8 @@ public:
     return ready_ && pwm_.IsRunning(channel_) && in1_.IsOutput() &&
            in2_.IsOutput();
   }
-  // [-1000,1000]. Positive means IN1 high, IN2 low. Command zero before
-  // reversal and allow the PWM preload to latch before driving again.
+  // [-1000, 1000] permille. Positive drives IN1, negative drives IN2.
+  // Direct reversal is allowed. Zero sets PWM to 0 and leaves IN pins unchanged.
   [[nodiscard]] BspStatus SetDrive(std::int16_t permille) noexcept;
 
 private:
@@ -46,5 +46,4 @@ private:
   GpioInterface &in1_;
   GpioInterface &in2_;
   bool ready_{false};
-  int direction_{0};
 };

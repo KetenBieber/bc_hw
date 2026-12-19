@@ -29,9 +29,9 @@ std::int16_t SignedWord(const std::uint8_t *data) noexcept {
 } // namespace
 
 template <typename Bus>
-BspStatus MPU6050<Bus>::Init() noexcept {
+BspStatus MPU6050<Bus>::Init(Profile profile) noexcept {
   if (initialized_)
-    return BspStatus::Ok;
+    return profile == profile_ ? BspStatus::Ok : BspStatus::Busy;
   if (address_ != 0x68 && address_ != 0x69)
     return BspStatus::InvalidArgument;
   if (!bus_.IsInitialized())
@@ -46,10 +46,24 @@ BspStatus MPU6050<Bus>::Init() noexcept {
 
   // 中途失败可能已改变部分寄存器。保持未初始化，下次从身份检查重新开始。
   for (const auto &setting : kInitSequence) {
-    status = bus_.WriteRegister(address_, setting.reg, &setting.value, 1);
+    auto value = setting.value;
+    if (profile == Profile::DataReady500Hz) {
+      if (setting.reg == 0x1A)
+        value = 2;
+      if (setting.reg == 0x19)
+        value = 1; // 1 kHz / 2
+      if (setting.reg == 0x38) {
+        const std::uint8_t pulse = 0; // 高有效，推挽，非锁存
+        status = bus_.WriteRegister(address_, 0x37, &pulse, 1);
+        if (!IsOk(status))
+          return status;
+      }
+    }
+    status = bus_.WriteRegister(address_, setting.reg, &value, 1);
     if (!IsOk(status))
       return status;
   }
+  profile_ = profile;
   initialized_ = true;
   return BspStatus::Ok;
 }

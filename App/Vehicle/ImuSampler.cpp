@@ -16,7 +16,7 @@ bool ImuSampler::Poll(DWTInterface &clock, ImuData &data) noexcept {
         HAL_GetTick() - wait_start_ms_ < delay)
       return false;
     ++data.init_attempts;
-    data.status = sensor_.Init();
+    data.status = sensor_.Init(MPU6050<HardwareI2C>::Profile::DataReady500Hz);
     data.configured = IsOk(data.status);
     if (data.configured) {
       data.configured_ms = HAL_GetTick();
