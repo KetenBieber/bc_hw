@@ -19,6 +19,7 @@
 #include "BspStatus.hpp"
 #include "tim.h"
 
+
 /**
  * @brief Runtime wrapper for a timer configured by CubeMX in encoder mode.
  *
@@ -41,6 +42,13 @@ public:
    * the corresponding MX_TIMx_Init().
    */
   explicit EncoderInterface(TIM_HandleTypeDef *htim) noexcept;
+
+  // 仅限 BSP 扩展在前台借用空闲通道。借用期间禁止停表，先释放再 Stop。
+  using CompareCallback = void (*)(void *) noexcept;
+  [[nodiscard]] TIM_HandleTypeDef *BorrowChannels(void *owner,
+      CompareCallback compare = nullptr) noexcept;
+  void ReleaseChannels(const void *owner) noexcept;
+  bool ChannelsBusy() const noexcept { return channel_owner_ != nullptr; }
 
   EncoderInterface(const EncoderInterface &) = delete;
   EncoderInterface &operator=(const EncoderInterface &) = delete;
@@ -72,13 +80,14 @@ public:
   void SetZero() noexcept;
 
 private:
+  void *channel_owner_{};
+  CompareCallback compare_{};
   static void RouteUpdate(void *context) noexcept;
   void OnUpdateInterrupt() noexcept;
-
+  static void RouteCompare(void *context) noexcept;
   [[nodiscard]] std::int64_t ReadExtendedCount() const noexcept;
 
   TIM_HandleTypeDef *htim_{nullptr};
-
   /** ARR + 1, captured only by Init() after CubeMX initialized the timer. */
   std::uint64_t counter_period_{0};
 

@@ -59,16 +59,24 @@ public:
 
   [[nodiscard]] std::uint64_t GetPeriodTicks() const noexcept;
 
+  // 只读借用运行中的内部向上计数器。非整数 Hz、重复计数等不支持的配置返回 0。
+  [[nodiscard]] std::uint32_t GetTickFrequencyHz() const noexcept;
+  // 当前运行段内扩展的 CNT，停表返回 0。首次 Start 时保留 CNT 初值。
+  // 仅供前台或不能抢占本定时器 IRQ 的中断读取。每次更新必须在下次前处理。
+  [[nodiscard]] std::uint64_t GetExtendedTicks() const noexcept;
+
 private:
   // RouteUpdate设计为static，为何？——
   // 普通成员函数实际上隐含一个this参数，不能被转换为void
   // (*)(void*),不能被传入到TimUpdateRouter
   static void RouteUpdate(void *context) noexcept;
   void OnUpdateInterrupt() noexcept;
+  [[nodiscard]] std::uint32_t InternalClockHz() const noexcept;
 
   TIM_HandleTypeDef *htim_{nullptr};
   UpdateCallback callback_{nullptr};
   void *callback_context_{nullptr};
+  std::uint64_t completed_ticks_{};
   bool initialized_{false};
   bool started_{false};
 };

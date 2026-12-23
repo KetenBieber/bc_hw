@@ -12,49 +12,27 @@
  * @versioninfo :
  */
 #pragma once
-#include "EncoderInterface.hpp"
+#include "MotorState.hpp"
 #include "TB6612.hpp"
 
+// 借用已装配的状态和驱动。读取状态不发起采样，也不推进历史。
 class MG513Motor final {
 public:
-  struct Config {
-    // 输出轴转一整圈对应的计数，已包含减速比和正交解码倍频。
-    float counts_per_turn;
-    bool reverse_encoder; // 只改变反馈位置和转速的正负号
-    bool reverse_drive;   // 只改变发给驱动器的方向
-  };
-  MG513Motor(Config config, EncoderInterface &encoder, TB6612 &driver) noexcept
-      : config_(config), encoder_(encoder), driver_(driver) {}
+  MG513Motor(const MotorState &state, TB6612 &driver,
+             bool reverse_drive) noexcept
+      : state_(state), driver_(driver), reverse_drive_(reverse_drive) {}
   MG513Motor(const MG513Motor &) = delete;
   MG513Motor &operator=(const MG513Motor &) = delete;
-  // Call after both dependencies are running. Repeated Init keeps the origin.
+
   [[nodiscard]] BspStatus Init() noexcept;
-  // 重新建立测速起点，保留位置原点。成功后单拍转速清零。
-  [[nodiscard]] BspStatus RebaseSpeed() noexcept;
-  // 上次成功采样的前进计数，相对 Init 原点。
-  [[nodiscard]] std::int64_t Count() const noexcept {
-    return ForwardDelta(previous_, origin_);
-  }
-  // dt_s 为距 Init、RebaseSpeed 或上次成功采样的实际秒数。
-  // 成功后可读取输出轴累计圈数和本次区间平均转速，失败时保留上次结果。
-  [[nodiscard]] BspStatus Update(float dt_s) noexcept;
   [[nodiscard]] BspStatus SetDrive(std::int16_t permille) noexcept;
-  [[nodiscard]] float PositionTurns() const noexcept {
-    return initialized_ ? static_cast<float>(Count()) / config_.counts_per_turn
-                        : 0.f;
-  }
-  [[nodiscard]] float SpeedRpm() const noexcept { return rpm_; }
+  [[nodiscard]] std::int64_t Count() const noexcept { return state_.count; }
+  [[nodiscard]] float PositionTurns() const noexcept { return state_.turns; }
+  [[nodiscard]] float SpeedRpm() const noexcept { return state_.rpm; }
 
 private:
-  std::int64_t ForwardDelta(std::int64_t count,
-                            std::int64_t base) const noexcept {
-    return config_.reverse_encoder ? base - count : count - base;
-  }
-
-  const Config config_;
-  EncoderInterface &encoder_;
+  const MotorState &state_;
   TB6612 &driver_;
-  bool initialized_{false};
-  std::int64_t origin_{0}, previous_{0};
-  float rpm_{0};
+  const bool reverse_drive_;
+  bool initialized_{};
 };

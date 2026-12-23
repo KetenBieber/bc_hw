@@ -17,16 +17,16 @@ TimUpdateRouter::Slot TimUpdateRouter::slots_[TimUpdateRouter::kSlotCount]{};
 
 // 绑定定时器和回调，细节关闭中断操作，因为Router可能正在ISR中读取Slot，而主线程同时修改Slot，设置临界区
 bool TimUpdateRouter::Bind(TIM_HandleTypeDef *htim, void *context,
-                           Callback callback) noexcept {
-  return callback && Claim(htim, context, callback);
+                           Callback callback, Callback compare) noexcept {
+  return callback && Claim(htim, context, callback, compare);
 }
 
 bool TimUpdateRouter::Reserve(TIM_HandleTypeDef *htim, void *owner) noexcept {
-  return Claim(htim, owner, nullptr);
+  return Claim(htim, owner, nullptr, nullptr);
 }
 
 bool TimUpdateRouter::Claim(TIM_HandleTypeDef *htim, void *context,
-                            Callback callback) noexcept {
+                            Callback callback, Callback compare) noexcept {
   if (!htim || !htim->Instance || !context) {
     return false;
   }
@@ -41,7 +41,8 @@ bool TimUpdateRouter::Claim(TIM_HandleTypeDef *htim, void *context,
 
   for (Slot &slot : slots_) {
     if (slot.instance == htim->Instance) {
-      bound = (slot.context == context) && (slot.callback == callback);
+      bound = (slot.context == context) && (slot.callback == callback) &&
+              (slot.compare == compare);
       empty_slot = nullptr;
       break;
     }
@@ -54,6 +55,7 @@ bool TimUpdateRouter::Claim(TIM_HandleTypeDef *htim, void *context,
   if (!bound && (empty_slot != nullptr)) {
     empty_slot->context = context;
     empty_slot->callback = callback;
+    empty_slot->compare = compare;
     empty_slot->instance = htim->Instance;
     bound = true;
   }
@@ -77,6 +79,7 @@ bool TimUpdateRouter::Unbind(TIM_HandleTypeDef *htim,
   for (Slot &slot : slots_) {
     if ((slot.instance == htim->Instance) && (slot.context == context)) {
       slot.callback = nullptr;
+      slot.compare = nullptr;
       slot.context = nullptr;
       slot.instance = nullptr;
       removed = true;
@@ -88,14 +91,14 @@ bool TimUpdateRouter::Unbind(TIM_HandleTypeDef *htim,
   return removed;
 }
 
-void TimUpdateRouter::Dispatch(TIM_HandleTypeDef *htim) noexcept {
+void TimUpdateRouter::Dispatch(TIM_HandleTypeDef *htim, bool compare) noexcept {
   if ((htim == nullptr) || (htim->Instance == nullptr)) {
     return;
   }
 
   for (const Slot &slot : slots_) {
     if (slot.instance == htim->Instance) {
-      const Callback callback = slot.callback;
+      const Callback callback = compare ? slot.compare : slot.callback;
       void *const context = slot.context;
 
       if ((callback != nullptr) && (context != nullptr)) {
@@ -108,4 +111,10 @@ void TimUpdateRouter::Dispatch(TIM_HandleTypeDef *htim) noexcept {
 
 extern "C" void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
   TimUpdateRouter::Dispatch(htim);
+}
+
+extern "C" void HAL_TIM_OC_DelayElapsedCallback(TIM_HandleTypeDef *htim) {
+  if (htim && (htim->Channel == HAL_TIM_ACTIVE_CHANNEL_3 ||
+               htim->Channel == HAL_TIM_ACTIVE_CHANNEL_4))
+    TimUpdateRouter::Dispatch(htim, true);
 }

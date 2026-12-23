@@ -201,8 +201,8 @@ BspStatus SoftwareI2C::RecoverBus() noexcept {
     return BspStatus::Ok;
   }
 
-  // A slave stuck mid-byte may release SDA after at most nine SCL pulses.
-  ReleaseSda();
+  // A high data bit is not proof of bus release. Keep SDA released
+  // through the ACK slot so an interrupted slave transmitter sees NACK.
 
   for (std::uint8_t i = 0U; i < 9U; ++i) {
     DriveSclLow();
@@ -213,10 +213,6 @@ BspStatus SoftwareI2C::RecoverBus() noexcept {
     }
 
     delay_microseconds_(kI2CHalfPeriodUs);
-
-    if (ReadSda()) {
-      break;
-    }
   }
 
   return SendStop();

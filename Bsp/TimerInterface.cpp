@@ -48,25 +48,58 @@ TimerInterface::ValidateUpdateRate(std::uint32_t expected_hz) const noexcept {
     return BspStatus::InvalidArgument;
   }
 
+  const auto timer_hz = InternalClockHz();
+  if (!timer_hz)
+    return BspStatus::InvalidConfiguration;
+  const auto *tim = htim_->Instance;
+  const auto ticks = (tim->PSC + 1ULL) * (tim->ARR + 1ULL) *
+                     (IS_TIM_ADVANCED_INSTANCE(tim) ? tim->RCR + 1ULL : 1ULL);
+  if (tim->ARR == 0U || timer_hz % expected_hz != 0U ||
+      timer_hz / expected_hz != ticks)
+    return BspStatus::InvalidConfiguration;
+  return BspStatus::Ok;
+}
+
+std::uint32_t TimerInterface::InternalClockHz() const noexcept {
   const auto *tim = htim_->Instance;
   if (!IS_TIM_INSTANCE(tim) ||
       (tim->CR1 & (TIM_CR1_DIR | TIM_CR1_CMS | TIM_CR1_OPM | TIM_CR1_UDIS)) ||
       (tim->SMCR & (TIM_SMCR_SMS | TIM_SMCR_ECE))) {
-    return BspStatus::InvalidConfiguration;
+    return 0;
   }
 
   // STM32F103xB: TIM1 uses APB2, TIM2-4 use APB1. A divided APB
   // supplies twice PCLK to its timers.
   const bool advanced = IS_TIM_ADVANCED_INSTANCE(tim);
   const auto pclk = advanced ? HAL_RCC_GetPCLK2Freq() : HAL_RCC_GetPCLK1Freq();
-  const auto timer_hz = pclk == HAL_RCC_GetHCLKFreq() ? pclk : 2U * pclk;
-  const auto ticks = (tim->PSC + 1ULL) * (tim->ARR + 1ULL) *
-                     (advanced ? tim->RCR + 1ULL : 1ULL);
-  if (tim->ARR == 0U || timer_hz % expected_hz != 0U ||
-      timer_hz / expected_hz != ticks) {
-    return BspStatus::InvalidConfiguration;
+  return pclk == HAL_RCC_GetHCLKFreq() ? pclk : 2U * pclk;
+}
+
+std::uint32_t TimerInterface::GetTickFrequencyHz() const noexcept {
+  if (!started_)
+    return 0;
+  const auto hz = InternalClockHz();
+  const auto *tim = htim_->Instance;
+  if (!hz || !tim->ARR || (IS_TIM_ADVANCED_INSTANCE(tim) && tim->RCR))
+    return 0;
+  const auto divisor = tim->PSC + 1U;
+  return hz % divisor == 0 ? hz / divisor : 0;
+}
+
+std::uint64_t TimerInterface::GetExtendedTicks() const noexcept {
+  if (!started_)
+    return 0;
+  const auto mask = __get_PRIMASK();
+  __disable_irq();
+  auto base = completed_ticks_;
+  auto low = GetRawCount();
+  if (__HAL_TIM_GET_FLAG(htim_, TIM_FLAG_UPDATE) != RESET) {
+    // UIF 尚未结算。重读溢出后的 CNT，不清标志，不影响原调度回调。
+    low = GetRawCount();
+    base += GetPeriodTicks();
   }
-  return BspStatus::Ok;
+  __set_PRIMASK(mask);
+  return base + low;
 }
 
 BspStatus TimerInterface::Init() noexcept {
@@ -93,6 +126,7 @@ BspStatus TimerInterface::Start() noexcept {
     return BspStatus::Ok;
   }
 
+  completed_ticks_ = 0;
   __HAL_TIM_CLEAR_FLAG(htim_, TIM_FLAG_UPDATE);
   const HAL_StatusTypeDef status = HAL_TIM_Base_Start_IT(htim_);
 
@@ -142,6 +176,7 @@ void TimerInterface::RouteUpdate(void *context) noexcept {
 }
 
 void TimerInterface::OnUpdateInterrupt() noexcept {
+  completed_ticks_ += GetPeriodTicks();
   if (callback_ != nullptr) {
     callback_(callback_context_);
   }

@@ -2,7 +2,7 @@
 
 #include "GpioInterface.hpp"
 #include "ImuMount.hpp"
-#include "MG513Motor.hpp"
+#include "EncoderSpeed.hpp"
 #include "PWMInterface.hpp"
 #include "i2c.h"
 #include "main.h"
@@ -13,6 +13,10 @@
 #include "adc.h"
 
 namespace Board {
+// SystemView 的标记编号由记录点和名称描述共用。
+inline constexpr unsigned kImuAttitudeMarker = 1;
+inline constexpr unsigned kMotorControlMarker = 2;
+
 inline constexpr auto &kBatteryAdc = hadc1;
 // 轮速前馈初值取自 250 rpm 时约 800‰ 的工作点。两轮可分别标定。
 inline constexpr WheelSpeedController::Config kleftSpeed{
@@ -94,16 +98,19 @@ inline constexpr std::uint32_t kQuadrature = 4; // TIM_ENCODERMODE_TI12
 inline constexpr auto kCountsPerTurn =
     kEncoderPpr * kGearRatio * kQuadrature; // 13*4*30 = 1560
 static_assert(kCountsPerTurn > 0);
-// 两桥均以负命令驱动车体前进。
-inline constexpr MG513Motor::Config kLeftMotor{kCountsPerTurn, false, true};
-inline constexpr MG513Motor::Config kRightMotor{kCountsPerTurn, true, true};
+// 两轮共用 TIM1 位置锁存。仅取整块位移时可关闭过格扫描。
+inline constexpr bool kUseWheelDma = true;
+inline constexpr bool kScanWheelTransitions = true;
+inline constexpr EncoderSpeed::Config kLeftEncoderSpeed{kCountsPerTurn, false};
+inline constexpr EncoderSpeed::Config kRightEncoderSpeed{kCountsPerTurn, true};
+inline constexpr bool kLeftReverseDrive = true, kRightReverseDrive = true;
 
-// TIM3 产生应用采样调度中断。Board::kUpdateHz 会传给
+// TIM3 保留前台节拍，仅直接 CNT 模式用它触发速度环。Board::kUpdateHz 会传给
 // TimerInterface::ValidateUpdateRate，校验 CubeMX 生成的实际频率，不会改写 TIM3
 // 配置。
 inline constexpr auto &kControlTimer = htim3;
 
-// TIM3 每 5 ms 通知一次速度控制，策略目标每四拍接收一次。
+// DMA 速度环每 100 点一拍。策略定时尚未接入。
 inline constexpr std::uint32_t kSampleHz = 200;
 inline constexpr std::uint32_t kUpdateHz = kSampleHz;
 inline constexpr std::uint32_t kPolicyHz = 50;

@@ -70,9 +70,9 @@ bool VehicleBench::Tick() noexcept {
     return false;
   }
   const auto us = static_cast<std::uint32_t>(Hardware::dwt.GetTimelineMicroseconds());
-  auto &motor = wheel_ == Wheel::Left ? Hardware::left_motor : Hardware::right_motor;
-  const auto status = sampled_ ? motor.Update((us - previous_us_) * 1e-6f)
-                               : motor.RebaseSpeed();
+  auto &sensor = wheel_ == Wheel::Left ? Hardware::left_sensor : Hardware::right_sensor;
+  const auto status = sampled_ ? sensor.Update((us - previous_us_) * 1e-6f)
+                               : sensor.RebaseSpeed();
   if (!IsOk(status)) {
     trial_.Abort(Error::Timing);
     StopBoth();
@@ -80,7 +80,7 @@ bool VehicleBench::Tick() noexcept {
   }
   previous_us_ = us;
   sampled_ = true;
-  const auto count = motor.Count();
+  const auto count = sensor.Count();
   std::int16_t duty{};
   if (!trial_.Step(us, count, adc, duty)) {
     StopBoth();
@@ -88,7 +88,7 @@ bool VehicleBench::Tick() noexcept {
   }
   if (!(trial_.Status() == State::Done ? StopBoth() : WriteDrive(duty)))
     return false;
-  Scope::Publish(trial_, adc, duty, motor.SpeedRpm());
+  Scope::Publish(trial_, adc, duty, sensor.SpeedRpm());
   return true;
 }
 

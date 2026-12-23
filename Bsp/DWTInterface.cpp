@@ -15,6 +15,22 @@
 
 #include <limits>
 
+namespace {
+// 调试器脱离可能关闭跟踪时钟。仅在本对象已初始化后恢复计数，
+// 保留 CYCCNT 和其他调试位，停计期间的时间无法补回。
+void EnsureCycleCounterRunning() noexcept {
+  if (!(CoreDebug->DEMCR & CoreDebug_DEMCR_TRCENA_Msk)) {
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    __DSB();
+  }
+  if (!(DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk)) {
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    __DSB();
+    __ISB();
+  }
+}
+} // namespace
+
 BspStatus DWTInterface::Init(std::uint32_t cpu_frequency_hz) noexcept {
 
   if (cpu_frequency_hz == 0U) {
@@ -190,6 +206,7 @@ DWTInterface::CaptureCycleCount(std::uint32_t *raw_count) noexcept {
 
   // The short critical section makes wrap state consistent across task/ISR
   // callers on this single-core Cortex-M3. NMI must not call this interface.
+  EnsureCycleCounterRunning();
   const std::uint32_t saved_primask = __get_PRIMASK();
   __disable_irq();
 
@@ -218,11 +235,13 @@ void DWTInterface::BusyWaitCycles(std::uint64_t cycles) const noexcept {
       std::numeric_limits<std::uint32_t>::max() / 2U;
 
   while (cycles != 0U) {
+    EnsureCycleCounterRunning();
     const std::uint32_t chunk =
         (cycles > max_chunk) ? max_chunk : static_cast<std::uint32_t>(cycles);
     const std::uint32_t start_cycle = DWT->CYCCNT;
 
     while (static_cast<std::uint32_t>(DWT->CYCCNT - start_cycle) < chunk) {
+      EnsureCycleCounterRunning();
     }
 
     cycles -= chunk;

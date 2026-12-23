@@ -21,6 +21,11 @@ void appInit(void);
 
 void appLoop(void);
 
+// CubeMX USER CODE 中断入口
+void appWheelDma1(void);
+void appWheelDma5(void);
+void appPendSV(void);
+
 #ifdef __cplusplus
 }
 #endif

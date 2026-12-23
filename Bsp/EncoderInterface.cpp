@@ -57,7 +57,8 @@ BspStatus EncoderInterface::Init() noexcept {
     return BspStatus::InvalidConfiguration;
   }
 
-  if (!TimUpdateRouter::Bind(htim_, this, &EncoderInterface::RouteUpdate)) {
+  if (!TimUpdateRouter::Bind(htim_, this, &EncoderInterface::RouteUpdate,
+                             &EncoderInterface::RouteCompare)) {
     return BspStatus::ResourceConflict;
   }
   // 记录定时器的净回绕次数，与电机转了几圈无关。
@@ -97,6 +98,8 @@ BspStatus EncoderInterface::Start() noexcept {
 }
 
 BspStatus EncoderInterface::Stop() noexcept {
+  if (ChannelsBusy())
+    return BspStatus::ResourceConflict;
   if (!initialized_) {
     return BspStatus::NotInitialized;
   }
@@ -117,6 +120,34 @@ BspStatus EncoderInterface::Stop() noexcept {
     __HAL_TIM_ENABLE_IT(htim_, TIM_IT_UPDATE);
   }
   return FromHalStatus(status);
+}
+
+TIM_HandleTypeDef *EncoderInterface::BorrowChannels(
+    void *owner, CompareCallback compare) noexcept {
+  if (!owner || !started_ || ChannelsBusy())
+    return nullptr;
+  const auto mask = __get_PRIMASK();
+  __disable_irq();
+  channel_owner_ = owner;
+  compare_ = compare;
+  __set_PRIMASK(mask);
+  return htim_;
+}
+
+void EncoderInterface::ReleaseChannels(const void *owner) noexcept {
+  if (owner != channel_owner_)
+    return;
+  const auto mask = __get_PRIMASK();
+  __disable_irq();
+  compare_ = nullptr;
+  channel_owner_ = nullptr;
+  __set_PRIMASK(mask);
+}
+
+void EncoderInterface::RouteCompare(void *context) noexcept {
+  auto &encoder = *static_cast<EncoderInterface *>(context);
+  if (encoder.compare_)
+    encoder.compare_(encoder.channel_owner_);
 }
 
 std::int64_t EncoderInterface::GetAbsoluteCount() const noexcept {

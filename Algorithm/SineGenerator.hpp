@@ -1,3 +1,13 @@
+/**
+ * @file SineGenerator.hpp
+ * @author Keten (2863861004@qq.com)
+ * @brief 正弦发生器
+ * @version 0.1
+ * @date 2026-12-21
+ *
+ * @copyright Copyright (c) 2026
+ *
+ */
 #pragma once
 
 #include <cmath>
@@ -6,9 +16,9 @@
 class SineGenerator final {
 public:
   struct Config {
-    float amplitude;         // Nonnegative peak excursion, not peak-to-peak
-    float frequency_hz;      // Nonnegative cycles per second
-    float offset{0.f};       // Same units as amplitude
+    float amplitude;    // Nonnegative peak excursion, not peak-to-peak
+    float frequency_hz; // Nonnegative cycles per second
+    float offset{0.f};  // Same units as amplitude
     float initial_phase_rad{0.f};
   };
 
@@ -20,8 +30,9 @@ public:
                      : config_.initial_phase_rad;
   }
 
-  // Advance by elapsed seconds, then sample. Pass zero to read without advancing.
-  // Invalid data returns false with zero output and leaves the phase unchanged.
+  // Advance by elapsed seconds, then sample. Pass zero to read without
+  // advancing. Invalid data returns false with zero output and leaves the phase
+  // unchanged.
   [[nodiscard]] bool Update(float dt_s, float &output) noexcept {
     output = 0.f;
     if (!std::isfinite(dt_s) || dt_s < 0 || !std::isfinite(phase_rad_) ||

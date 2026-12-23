@@ -1,8 +1,9 @@
 #pragma once
 #include "FusionAttitude.hpp"
 #include "ImuSampler.hpp"
+#include "InterruptTiming.hpp"
 
-// 控制和估计均在前台，ISR 只通知。按值复制，避免跨帧混用角度和角速度。
+// 估计和快照读取限前台。PendSV 不可直接并发读取多字段快照。
 class GyroEstimator final {
 public:
   struct Snapshot {
@@ -29,6 +30,9 @@ public:
     return copy;
   }
   void Invalidate() noexcept { latest_.attitude.valid = false; }
+#ifdef BC_HW_IRQ_TIMING
+  TaskTiming timing{};
+#endif
   // 调试观测：本次/峰值姿态估计耗时（µs）、已更新帧数、丢帧数。
   std::uint32_t attitude_us{}, max_attitude_us{}, updates{}, gaps{};
 

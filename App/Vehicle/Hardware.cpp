@@ -16,7 +16,9 @@
 namespace Hardware {
 AdcInterface battery{Board::kBatteryAdc};
 DWTInterface dwt{};
-HardwareI2C bus{Board::kImuBus};
+HardwareI2C bus{Board::kImuBus,
+                [](std::uint32_t us) noexcept { dwt.DelayMicroseconds(us); },
+                []() noexcept { return dwt.GetTimelineMicroseconds(); }};
 MPU6050<HardwareI2C> imu{bus, Board::kImuAddress};
 static GpioInterface imu_ready{Board::kImuReady};
 
@@ -30,9 +32,16 @@ GpioInterface right_in2{Board::kRightIn2};
 TB6612 left_driver{motor_pwm, Board::kLeftPwm, left_in1, left_in2};
 TB6612 right_driver{motor_pwm, Board::kRightPwm, right_in1, right_in2};
 
-// motor组装 = config + encoder + driver
-MG513Motor left_motor{Board::kLeftMotor, left_encoder, left_driver};
-MG513Motor right_motor{Board::kRightMotor, right_encoder, right_driver};
+// 电机只借用最终状态。切换测速来源不改变电机接口。
+EncoderSpeed left_sensor{Board::kLeftEncoderSpeed, left_encoder};
+EncoderSpeed right_sensor{Board::kRightEncoderSpeed, right_encoder};
+MG513Motor left_motor{left_sensor.State(), left_driver, Board::kLeftReverseDrive};
+MG513Motor right_motor{right_sensor.State(), right_driver, Board::kRightReverseDrive};
+
+// 两个环形缓冲区共用 TIM1 的更新触发。放在被借用对象之后，析构时先撤销 DMA。
+EncoderDmaPair wheel_capture{left_encoder, right_encoder};
+static_assert(EncoderDmaPair::kBlockSize * Board::kUpdateHz ==
+              EncoderDmaPair::kSampleHz, "One DMA block per control tick");
 
 BspStatus InitPlatform(TimerInterface &timer) noexcept {
   // platform级别初始化
@@ -88,6 +97,10 @@ BspStatus StartMotors() noexcept {
   if (auto status = left_driver.Init(); !IsOk(status))
     return status;
   if (auto status = right_driver.Init(); !IsOk(status))
+    return status;
+  if (auto status = left_sensor.Init(); !IsOk(status))
+    return status;
+  if (auto status = right_sensor.Init(); !IsOk(status))
     return status;
   if (auto status = left_motor.Init(); !IsOk(status))
     return status;

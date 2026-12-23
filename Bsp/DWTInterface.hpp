@@ -63,7 +63,12 @@ public:
   [[nodiscard]] bool IsInitialized() const noexcept;
 
   [[nodiscard]] std::uint32_t GetCycleCount() const noexcept;
+  [[nodiscard]] std::uint32_t FrequencyHz() const noexcept {
+    return initialized_ ? cpu_frequency_hz_ : 0U;
+  }
 
+  // 扩展时间读取和延时会重开调试器关闭的计数使能，不补算停计时间。
+  // GetCycleCount() 仅取原始值。硬件时钟必须可用。
   [[nodiscard]] std::uint64_t GetCycleCount64() noexcept;
 
   /**

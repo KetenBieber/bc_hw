@@ -5,6 +5,9 @@ void GyroEstimator::Update(const ImuData &imu, std::uint32_t sequence,
                            std::uint32_t timestamp_ms, DWTInterface &clock) noexcept {
   if (timestamp_ms - imu.configured_ms < 200)
     return;
+#ifdef BC_HW_IRQ_TIMING
+  InterruptTiming scope(timing, Board::kImuAttitudeMarker);
+#endif
   const auto start = clock.GetTimelineMicroseconds();
   const auto &v = imu.raw;
   using Vector = FusionAttitude::Vector;

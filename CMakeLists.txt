@@ -53,9 +53,33 @@ target_link_libraries(components PUBLIC stm32cubemx)
 add_subdirectory(third_party)
 file(GLOB_RECURSE vehicle_sources CONFIGURE_DEPENDS
     App/Vehicle/*.c App/Vehicle/*.cpp Algorithm/*.c Algorithm/*.cpp)
+list(FILTER vehicle_sources EXCLUDE REGEX "/App/Vehicle/Identification/")
 target_sources(bc_hw PRIVATE ${vehicle_sources})
+# Keep SWD watch types in the optimized ELF for wheel and IMU comparisons.
+set_property(SOURCE App/Vehicle/WheelPerformance.cpp App/Vehicle/motor_app.cpp
+    App/Vehicle/imu_app.cpp App/Vehicle/main_loop.cpp APPEND PROPERTY COMPILE_OPTIONS
+    "$<$<CONFIG:Release>:-g;-gdwarf-4>")
 target_include_directories(bc_hw PRIVATE App/Vehicle Algorithm)
 target_link_libraries(bc_hw components xio_fusion daqp_core)
+option(BC_HW_IRQ_TIMING "Measure nested ISR interference with DWT" OFF)
+# Track the firmware switch so an incremental build also changes the source list.
+set(profile_config "${CMAKE_CURRENT_SOURCE_DIR}/App/Vehicle/ProfileConfig.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${profile_config}")
+file(STRINGS "${profile_config}" profile_switch REGEX "^#define[ \t]+BC_HW_SYSTEMVIEW[ \t]+")
+if(NOT profile_switch MATCHES "^#define[ \t]+BC_HW_SYSTEMVIEW[ \t]+([01])[ \t]*$")
+    message(FATAL_ERROR "Set BC_HW_SYSTEMVIEW to 0 or 1 in App/Vehicle/ProfileConfig.h")
+endif()
+set(systemview_enabled "${CMAKE_MATCH_1}")
+target_compile_definitions(components PUBLIC BC_HW_SYSTEMVIEW=${systemview_enabled})
+if(systemview_enabled)
+    add_subdirectory(third_party/SystemView)
+    target_link_libraries(components PUBLIC segger_systemview)
+endif()
+if(BC_HW_IRQ_TIMING OR systemview_enabled)
+    target_compile_definitions(components PUBLIC BC_HW_IRQ_TIMING)
+    set_property(SOURCE Bsp/InterruptTiming.cpp APPEND PROPERTY COMPILE_OPTIONS
+        "$<$<CONFIG:Release>:-g;-gdwarf-4>")
+endif()
 enable_map_output(bc_hw)
 add_custom_command(TARGET bc_hw POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -O ihex "$<TARGET_FILE:bc_hw>" "bc_hw.hex"
