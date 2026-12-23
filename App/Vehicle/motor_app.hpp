@@ -8,6 +8,8 @@ class TimerInterface;
 struct WheelSpeed {
   float m_rpm{}, t_rpm{}, mt_rpm{}, feedback_rpm{};
   EncoderSpeed::EdgeState state{EncoderSpeed::EdgeState::Disabled};
+  float pll_rpm{}; // 仅正式应用更新，独立于边沿状态和反馈选择
+  bool pll_valid{};
 };
 extern volatile WheelSpeed left_speed_sample, right_speed_sample;
 extern volatile BspStatus wheel_status;

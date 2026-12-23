@@ -16,6 +16,7 @@
 #include "Hardware.hpp"
 #include "InterruptTiming.hpp"
 #include "PendSV.hpp"
+#include "PllSpeedEstimator.hpp"
 #include "SineGenerator.hpp"
 #include "WheelPerformance.hpp"
 #include "WheelSpeedController.hpp"
@@ -194,10 +195,10 @@ EncoderSample DecodeWheelBlock(const EncoderDmaPair::Block &block,
   return {now + Difference(end, static_cast<std::uint16_t>(now)), r,
           block.start_ticks + n, scan ? EncoderDmaPair::kSampleHz : 0U};
 }
-} // namespace
 
-BspStatus MotorApp::ReadWheelDma(EncoderDmaPair &source, EncoderSpeed &left,
-                                 EncoderSpeed &right, bool scan, std::uint32_t sequence) noexcept {
+BspStatus ReadDma(EncoderDmaPair &source, EncoderSpeed &left,
+                  EncoderSpeed &right, bool scan, std::uint32_t sequence,
+                  float &interval_s) noexcept {
   const auto *l = left.State().source;
   const auto *r = right.State().source;
   if (!l || !r)
@@ -221,7 +222,17 @@ BspStatus MotorApp::ReadWheelDma(EncoderDmaPair &source, EncoderSpeed &left,
     return status;
   left.Observe(a, dl, elapsed, first);
   right.Observe(b, dr, elapsed, first);
+  // 首块（含跳拍后重建）没有连续的两个块末点。
+  interval_s = first ? 0.f : elapsed;
   return BspStatus::Ok;
+}
+} // namespace
+
+BspStatus MotorApp::ReadWheelDma(EncoderDmaPair &source, EncoderSpeed &left,
+                                 EncoderSpeed &right, bool scan,
+                                 std::uint32_t sequence) noexcept {
+  float interval_s{};
+  return ReadDma(source, left, right, scan, sequence, interval_s);
 }
 // 起步、换向、丢格或长时间无新格时，回退值由调用者给出。
 float MotorApp::WithHold(const EncoderSpeed &sensor, float fresh,
@@ -285,12 +296,12 @@ Release TakeSnapshot(bool *silent = nullptr) noexcept {
 const TimerInterface *sample_clock{};
 std::uint64_t previous_m_ticks{};
 
-BspStatus Measure(std::uint32_t sequence) noexcept {
+BspStatus Measure(std::uint32_t sequence, float &interval_s) noexcept {
   auto &left = Hardware::left_sensor;
   auto &right = Hardware::right_sensor;
   if (use_dma)
-    return MotorApp::ReadWheelDma(Hardware::wheel_capture, left, right,
-                                  scan_transitions, sequence);
+    return ReadDma(Hardware::wheel_capture, left, right, scan_transitions,
+                   sequence, interval_s);
   // 纯 M 基线不启用 DMA，按 PendSV 实际采样间隔读两个计数器。
   // 直接读 CNT 时，用 TIM3 记录两次实际读取之间的时间。
   const auto now = sample_clock->GetExtendedTicks();
@@ -299,6 +310,7 @@ BspStatus Measure(std::uint32_t sequence) noexcept {
   const float dt =
       static_cast<float>(now - previous) /
       (Board::kUpdateHz * static_cast<float>(sample_clock->GetPeriodTicks()));
+  interval_s = previous ? dt : 0.f;
   const auto status = previous ? left.Update(dt) : left.RebaseSpeed();
   if (!IsOk(status))
     return status;
@@ -314,10 +326,24 @@ void CaptureFault(BspStatus status) noexcept {
   StopWheels();
 }
 
-WheelSpeed ReadSpeed(EncoderSpeed &sensor) noexcept {
+// 连续临界阻尼，初选自然角频率 40 rad/s。仅 PendSV 推进两轮观测。
+constexpr PllSpeedEstimator::Config kPllConfig{80.f, 1600.f};
+PllSpeedEstimator left_pll{kPllConfig}, right_pll{kPllConfig};
+
+WheelSpeed ReadSpeed(EncoderSpeed &sensor, PllSpeedEstimator &pll,
+                     float interval_s) noexcept {
   WheelSpeed out{};
   if (experiment == kUseVehicleSetup) {
     out = MotorApp::SelectFeedback(sensor);
+    float counts_per_s{};
+    if (interval_s > 0 &&
+        pll.Update(sensor.Count(), interval_s, counts_per_s) ==
+            PllSpeedEstimator::Status::Ok) {
+      out.pll_rpm = counts_per_s * (60.f / Board::kCountsPerTurn);
+      out.pll_valid = true;
+    } else {
+      pll.Reset(sensor.Count());
+    }
   } else {
     // 实验 0、3 只取 M。实验 1、2 同时计算三项以保持对照工作量相同。
     out.state = sensor.Edges().state;
@@ -340,6 +366,8 @@ void Publish(const WheelSpeed &out, volatile WheelSpeed &sample) noexcept {
   sample.mt_rpm = out.mt_rpm;
   sample.feedback_rpm = out.feedback_rpm;
   sample.state = out.state;
+  sample.pll_rpm = out.pll_rpm;
+  sample.pll_valid = out.pll_valid;
 }
 } // namespace
 
@@ -406,13 +434,14 @@ void RunControl(const Release &job, std::uint32_t start) noexcept {
   auto &right = Hardware::right_motor;
   if (Expired(job))
     return Skip();
-  const auto status = Measure(job.sequence);
+  float interval_s{};
+  const auto status = Measure(job.sequence, interval_s);
   if (status == BspStatus::Timeout || status == BspStatus::Busy)
     return Skip(); // 新半区已就绪或当前半区开始覆盖
   if (!IsOk(status))
     return CaptureFault(status);
-  const auto left_result = ReadSpeed(Hardware::left_sensor);
-  const auto right_result = ReadSpeed(Hardware::right_sensor);
+  const auto left_result = ReadSpeed(Hardware::left_sensor, left_pll, interval_s);
+  const auto right_result = ReadSpeed(Hardware::right_sensor, right_pll, interval_s);
   const auto speed_cycles = Hardware::dwt.GetCycleCount() - start;
   if (Expired(job))
     return Skip();
