@@ -7,14 +7,9 @@ BspStatus TB6612::Init() noexcept {
     return BspStatus::NotInitialized;
   if (ready_)
     return BspStatus::Ok;
-  const auto binding = pwm_.BindChannel(channel_, this);
-  if (!IsOk(binding))
-    return binding;
   ready_ = true;
   const auto status = SetDrive(0);
   ready_ = IsOk(status);
-  if (!ready_)
-    pwm_.UnbindChannel(channel_, this);
   return status;
 }
 

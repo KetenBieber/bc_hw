@@ -18,13 +18,14 @@
 #include "imu_app.hpp"
 #include "irq_timing.h"
 #include "motor_app.hpp"
+#include "uart_app.hpp"
 #include <atomic>
 #if BC_HW_SYSTEMVIEW
 #include "SEGGER_SYSVIEW.h"
 #endif
 
 namespace {
-// TIM3 ISR 单写，前台只取最新序号。保留合并次数，不补跑旧拍。
+// TIM3 ISR 单写，前台只取最新序号。积压时不补跑旧拍。
 std::atomic<std::uint32_t> ticks{};
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 std::uint32_t consumed{};
@@ -37,21 +38,25 @@ void ControlTick(void *) noexcept {
 
 } // namespace
 
-TimerInterface control_timer{&Board::kControlTimer, ControlTick, nullptr};
+TimerInterface control_timer{Board::kControlTimer, ControlTick, nullptr};
 
 // 失败时在 Error_Handler 中查看阶段和底层错误码。
 volatile BspStatus app_init_status = BspStatus::NotInitialized;
 const char *volatile app_init_stage = "NotStarted";
+volatile BspStatus uart_service_status = BspStatus::NotInitialized;
 
 namespace {
 #if BC_HW_SYSTEMVIEW
 // SystemView 使用 Cortex-M 异常号（IRQn + 16）。仅在开始记录或请求描述时发送。
 void DescribeVehicle() noexcept {
-  SEGGER_SYSVIEW_SendSysDesc("N=bc_hw,D=STM32F103,I#14=PendSV_Motor,I#15=SysTick");
-  SEGGER_SYSVIEW_SendSysDesc("I#27=DMA1_L_Wheel,I#31=DMA1_R_Wheel,"
+  SEGGER_SYSVIEW_SendSysDesc(
+      "N=bc_hw,D=STM32F103,I#14=PendSV_Motor,I#15=SysTick");
+  SEGGER_SYSVIEW_SendSysDesc("I#27=DMA1_L_Wheel,I#29=DMA1_R_Wheel,"
                              "I#32=DMA1_IMU_TX,I#33=DMA1_IMU_RX");
-  SEGGER_SYSVIEW_SendSysDesc("I#44=TIM2_L_Encoder,I#45=TIM3_Tick,I#46=TIM4_R_Encoder,"
-                             "I#47=I2C1_Event,I#48=I2C1_Error,I#56=EXTI_IMU_DRDY");
+  SEGGER_SYSVIEW_SendSysDesc("I#30=DMA1_UART_TX,I#31=DMA1_UART_RX,I#53=USART1");
+  SEGGER_SYSVIEW_SendSysDesc(
+      "I#44=TIM2_L_Encoder,I#45=TIM3_Tick,I#46=TIM4_R_Encoder,"
+      "I#47=I2C1_Event,I#48=I2C1_Error,I#56=EXTI_IMU_DRDY");
   SEGGER_SYSVIEW_NameMarker(Board::kImuAttitudeMarker, "IMU_Attitude");
   SEGGER_SYSVIEW_NameMarker(Board::kMotorControlMarker, "Motor_Control");
 }
@@ -73,12 +78,17 @@ extern "C" void appInit(void) {
   if (!CheckInit("Platform", Hardware::InitPlatform(control_timer)))
     return;
 #if BC_HW_SYSTEMVIEW
-  if (!CheckInit("InterruptTiming", InterruptTiming::Start(Hardware::dwt, DescribeVehicle)))
+  if (!CheckInit("InterruptTiming",
+                 InterruptTiming::Start(Hardware::dwt, DescribeVehicle)))
     return;
 #elif defined(BC_HW_IRQ_TIMING)
   if (!CheckInit("InterruptTiming", InterruptTiming::Start(Hardware::dwt)))
     return;
 #endif
+  if (!CheckInit("Uart", Hardware::uart.Init()))
+    return;
+  if (!CheckInit("UartRx", Hardware::uart.StartRxDmaIdle()))
+    return;
   if (!CheckInit("MotorPins", Hardware::InitMotorPins()))
     return;
   if (!CheckInit("Encoders", Hardware::InitEncoders()))
@@ -106,13 +116,32 @@ extern "C" void appInit(void) {
   app_init_stage = "Ready";
 }
 
+extern "C" void appLeftEncoder(void) { Hardware::left_encoder.OnInterrupt(); }
+extern "C" void appRightEncoder(void) { Hardware::right_encoder.OnInterrupt(); }
+extern "C" void appControlTimer(void) { control_timer.OnInterrupt(); }
+extern "C" void appImuReady(void) { Hardware::imu_ready.OnInterrupt(); }
+
 extern "C" void appWheelDma1(void) {
   Hardware::wheel_capture.OnDmaInterrupt(false);
 }
 
-extern "C" void appWheelDma5(void) {
+extern "C" void appWheelDma3(void) {
   Hardware::wheel_capture.OnDmaInterrupt(true);
 }
+
+extern "C" void appUart(void) { Hardware::uart.OnInterrupt(); }
+
+extern "C" void appUartTxDma(void) { Hardware::uart.OnTxDmaInterrupt(); }
+
+extern "C" void appUartRxDma(void) { Hardware::uart.OnRxDmaInterrupt(); }
+
+extern "C" void appI2cTxDma(void) { Hardware::bus.OnTxDmaInterrupt(); }
+
+extern "C" void appI2cRxDma(void) { Hardware::bus.OnRxDmaInterrupt(); }
+
+extern "C" void appI2cEvent(void) { Hardware::bus.OnEventInterrupt(); }
+
+extern "C" void appI2cError(void) { Hardware::bus.OnErrorInterrupt(); }
 
 extern "C" void appPendSV(void) {
   IRQ_TIMING_BEGIN();
@@ -121,12 +150,14 @@ extern "C" void appPendSV(void) {
 }
 
 extern "C" void appLoop(void) {
-  (void)ImuApp::Service();
+  ImuApp::Service();
+  UartApp::Echo();
   const auto current = ticks.load(std::memory_order_relaxed);
   if (current == consumed)
     return;
   consumed = current;
-  // ep_set_target(); // 可选前台目标，下一拍速度环读取。
+  // 每次前台节拍最多恢复一次，失败留待下一拍，不阻断其他任务。
+  uart_service_status = Hardware::uart.Service();
   BatteryApp::Sample();
   ImuApp::Configure();
 }

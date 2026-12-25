@@ -23,21 +23,23 @@
 #include "PWMInterface.hpp"
 #include "TB6612.hpp"
 #include "TimerInterface.hpp"
+#include "UartPort.hpp"
 
 namespace Hardware {
 extern AdcInterface battery;
 extern DWTInterface dwt;
 extern HardwareI2C bus;
+extern UartPort uart;
 extern MPU6050<HardwareI2C> imu;
 extern EncoderInterface left_encoder, right_encoder;
 extern PWMInterface motor_pwm;
-extern GpioInterface left_in1, left_in2, right_in1, right_in2;
+extern GpioInterface imu_ready, left_in1, left_in2, right_in1, right_in2;
 extern TB6612 left_driver, right_driver;
 extern EncoderSpeed left_sensor, right_sensor;
 extern MG513Motor left_motor, right_motor;
 extern EncoderDmaPair wheel_capture;
 
-// 仅供 appInit 在 CubeMX 完成 GPIO、DMA、TIM1–4、I2C1、ADC1 初始化后依次调用。
+// 仅供 appInit 在 CubeMX 完成 GPIO、DMA、TIM1–4、I2C1、ADC1、USART1 初始化后依次调用。
 // 各阶段返回首个错误，已成功的操作不回滚。启动失败后复位，不支持在线重启。
 [[nodiscard]] BspStatus InitPlatform(TimerInterface &timer) noexcept;
 [[nodiscard]] BspStatus InitMotorPins() noexcept;

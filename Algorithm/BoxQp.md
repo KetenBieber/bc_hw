@@ -177,7 +177,7 @@ int main() {
 
 ```powershell
 python build/mpc-doc/prepare.py
-cmake -S tests -B build/mpc-doc/host -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+cmake -S tests -B build/mpc-doc/host -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DBC_HW_BUILD_DAQP=ON
 cmake --build build/mpc-doc/host --target box_qp
 ctest --test-dir build/mpc-doc/host -R "^box_qp$" --output-on-failure
 g++ -std=c++17 -IAlgorithm -isystem third_party/daqp/include -DDAQP_SINGLE_PRECISION -DDAQP_NO_SOFT_WEIGHTS build/mpc-doc/check.cpp build/mpc-doc/host/fusion/libdaqp_core.a -o build/mpc-doc/check.exe

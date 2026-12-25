@@ -8,9 +8,9 @@ struct TimingUs {
   void Add(std::uint32_t us) noexcept;
 };
 
-// SWD 入口。禁止根据统计值驱动控制。各模式将所选反馈直接送入 PID。
+// SWD 入口。禁止根据统计值驱动控制。
 struct WheelPerformance {
-  std::uint32_t mode{}, last_sequence{};
+  std::uint32_t last_sequence{};
   TimingUs speed_us{}, motor_us{}, dispatch_us{}, response_us{}, interval_us{};
   std::uint32_t coalesced{}, deadline_misses{}, capture_errors{};
   std::uint32_t max_jitter_us{};
@@ -27,8 +27,6 @@ private:
   std::uint32_t previous_cycles_{};
 };
 
-// 正常运行直接使用 App 的组合。0..3 仅供之前的性能对照实验。
-inline constexpr std::uint32_t kUseVehicleSetup = UINT32_MAX;
-// mode_request 仅在 appInit 中采纳一次。reset 写 1 在下个节拍清统计。
-extern volatile std::uint32_t wheel_mode_request, wheel_perf_reset;
+// SWD 写 1 在下一拍清统计。
+extern volatile std::uint32_t wheel_perf_reset;
 extern WheelPerformance wheel_perf;

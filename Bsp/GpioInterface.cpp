@@ -15,32 +15,14 @@
 
 namespace {
 bool SinglePin(std::uint16_t mask) { return mask && !(mask & (mask - 1U)); }
-unsigned Index(std::uint16_t mask) { return __builtin_ctz(mask); }
-unsigned PortIndex(GPIO_TypeDef *port) {
-  if (port == GPIOA)
-    return 0;
-  if (port == GPIOB)
-    return 1;
-  if (port == GPIOC)
-    return 2;
-  if (port == GPIOD)
-    return 3;
-  if (port == GPIOE)
-    return 4;
-  return 5;
-}
 } // namespace
 
 BspStatus GpioInterface::Init() noexcept {
   if (initialized_)
     return BspStatus::Ok;
-  const auto index = PortIndex(config_.port);
-  if (index >= 5 || !SinglePin(config_.mask) ||
+  if (!IS_GPIO_ALL_INSTANCE(config_.port) || !SinglePin(config_.mask) ||
       (config_.mode != Mode::Input && config_.mode != Mode::Output))
     return BspStatus::InvalidArgument;
-  if (owned_[index] & config_.mask)
-    return BspStatus::ResourceConflict;
-  owned_[index] |= config_.mask;
   initialized_ = true;
   return BspStatus::Ok;
 }
@@ -49,7 +31,6 @@ void GpioInterface::DeInit() noexcept {
   if (!initialized_)
     return;
   UnregisterExti();
-  owned_[PortIndex(config_.port)] &= ~config_.mask;
   initialized_ = false;
 }
 
@@ -77,38 +58,17 @@ BspStatus GpioInterface::RegisterExti(Callback callback) noexcept {
     return BspStatus::InvalidArgument;
   if (IsOutput())
     return BspStatus::InvalidConfiguration;
-  auto &slot = lines_[Index(config_.mask)];
-  const auto saved = __get_PRIMASK();
-  __disable_irq();
-  const bool occupied = slot != nullptr;
-  if (!occupied) {
-    callback_ = callback;
-    slot = this;
-  }
-  __set_PRIMASK(saved);
-  return occupied ? BspStatus::ResourceConflict : BspStatus::Ok;
+  if (callback_.load(std::memory_order_relaxed))
+    return BspStatus::Busy;
+  callback_.store(callback, std::memory_order_release);
+  return BspStatus::Ok;
 }
 
 void GpioInterface::UnregisterExti() noexcept {
-  if (!initialized_)
-    return;
-  const auto saved = __get_PRIMASK();
-  __disable_irq();
-  auto &slot = lines_[Index(config_.mask)];
-  if (slot == this)
-    slot = nullptr;
-  callback_ = nullptr;
-  __set_PRIMASK(saved);
+  callback_.store(nullptr, std::memory_order_release);
 }
 
-void GpioInterface::Dispatch(std::uint16_t mask) noexcept {
-  if (!SinglePin(mask))
-    return;
-  auto *owner = lines_[Index(mask)];
-  if (owner && owner->callback_)
-    owner->callback_();
-}
-
-extern "C" void HAL_GPIO_EXTI_Callback(uint16_t pin) {
-  GpioInterface::Dispatch(pin);
+void GpioInterface::OnInterrupt() noexcept {
+  if (const auto callback = callback_.load(std::memory_order_acquire))
+    callback();
 }

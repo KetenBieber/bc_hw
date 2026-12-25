@@ -17,38 +17,36 @@
 #include <cstdint>
 
 #include "BspStatus.hpp"
-#include "tim.h"
-
+#include "stm32f1xx_ll_tim.h"
 
 /**
  * @brief Runtime wrapper for a timer configured by CubeMX in encoder mode.
  *
  * CubeMX must configure the timer encoder mode, both GPIO channels, input
  * polarity/filtering, prescaler, ARR and the timer IRQ before Init() is called.
- * The generated IRQ handler must call HAL_TIM_IRQHandler(). One hardware timer
+ * The generated IRQ handler must call OnInterrupt(). One hardware timer
  * may be owned by only one EncoderInterface, and no other module may start that
  * timer or modify CNT while the instance is in use.
  *
- * Read from the foreground, never by preempting HAL's update handler.
+ * Read from the foreground, never by preempting the update handler.
  * UIF records only one wrap. Service it before another wrap or reversal.
  * 使用编码器模式推荐将ARR设置为最大
  */
 class EncoderInterface final {
 public:
   /**
-   * @brief Stores the HAL handle without touching the peripheral.
+   * @brief Stores the timer address without touching the peripheral.
    *
    * This constructor is safe for global objects. Init() must be called after
    * the corresponding MX_TIMx_Init().
    */
-  explicit EncoderInterface(TIM_HandleTypeDef *htim) noexcept;
+  explicit EncoderInterface(TIM_TypeDef *timer) noexcept;
 
-  // 仅限 BSP 扩展在前台借用空闲通道。借用期间禁止停表，先释放再 Stop。
-  using CompareCallback = void (*)(void *) noexcept;
-  [[nodiscard]] TIM_HandleTypeDef *BorrowChannels(void *owner,
-      CompareCallback compare = nullptr) noexcept;
-  void ReleaseChannels(const void *owner) noexcept;
-  bool ChannelsBusy() const noexcept { return channel_owner_ != nullptr; }
+  // DMA 采集期间可读 CNT，停表前必须先关闭捕获。
+  [[nodiscard]] bool IsCapturing() const noexcept {
+    return started_ && (timer_->CCER & TIM_CCER_CC3E) &&
+           (timer_->CCMR2 & TIM_CCMR2_CC3S) == TIM_CCMR2_CC3S;
+  }
 
   EncoderInterface(const EncoderInterface &) = delete;
   EncoderInterface &operator=(const EncoderInterface &) = delete;
@@ -66,6 +64,7 @@ public:
   [[nodiscard]] BspStatus Start() noexcept;
 
   [[nodiscard]] BspStatus Stop() noexcept;
+  void OnInterrupt() noexcept;
 
   /** Returns the continuous count accumulated since Init(). */
   [[nodiscard]] std::int64_t GetAbsoluteCount() const noexcept;
@@ -80,14 +79,11 @@ public:
   void SetZero() noexcept;
 
 private:
-  void *channel_owner_{};
-  CompareCallback compare_{};
-  static void RouteUpdate(void *context) noexcept;
+  friend class EncoderDmaPair; // 仅采集器需要访问 timer_ 配置 CH3。
   void OnUpdateInterrupt() noexcept;
-  static void RouteCompare(void *context) noexcept;
   [[nodiscard]] std::int64_t ReadExtendedCount() const noexcept;
 
-  TIM_HandleTypeDef *htim_{nullptr};
+  TIM_TypeDef *timer_{nullptr};
   /** ARR + 1, captured only by Init() after CubeMX initialized the timer. */
   std::uint64_t counter_period_{0};
 

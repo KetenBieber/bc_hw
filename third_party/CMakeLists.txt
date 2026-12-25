@@ -2,6 +2,10 @@ add_library(xio_fusion STATIC Fusion/Fusion/FusionAhrs.c Fusion/Fusion/FusionBia
 target_include_directories(xio_fusion SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Fusion/Fusion)
 target_compile_features(xio_fusion PRIVATE c_std_99)
 
+if(NOT BC_HW_BUILD_DAQP)
+  return()
+endif()
+
 # Only the fixed-workspace least-distance solver. The full API allocates memory.
 add_library(daqp_core STATIC
     daqp/src/daqp.c

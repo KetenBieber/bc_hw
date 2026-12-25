@@ -10,13 +10,15 @@
 
 ```sh
 git submodule update --init third_party/Fusion third_party/daqp
-cmake --preset Debug
-cmake --build --preset Debug
+cmake -S tests -B build/mpc-host -G Ninja -DBC_HW_BUILD_DAQP=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+cmake --build build/mpc-host --target box_qp
 ```
 
 [DAQP](https://github.com/darnstrom/daqp/tree/8275e85fe257256ff4d9af48ce2ab76f2389c8a2) 由 Git 子模块锁定，分发时保留 [MIT 许可和版权声明](daqp/LICENSE)。[构建清单](CMakeLists.txt) 只编译 daqp.c、auxiliary.c 和 factorization.c。其他目标使用时链接 `daqp_core`，同时加入 Algorithm 头文件目录。C 和 C++ 调用方须共享目标传播的单精度配置。
 
 DAQP 的通用 API 在初始化时分配内存。这里直接使用 [daqp_ldp](daqp/src/daqp.c)，自己提供固定工作区，仅启用硬输入上下界。每拍冷启动，无历史解依赖。升级时复核 [工作区布局](daqp/include/types.h)、[数组容量](daqp/src/api.c)、迭代循环、归一化和退出码，再重跑数值与链接测试。
+
+Vehicle 和默认主机回归均不编译 DAQP。上面的命令单独启用求解器测试。下文链接容量数据来自接入 USART3 之前的构建。
 
 ### TinyMPC 适合需要显式状态约束的模型
 

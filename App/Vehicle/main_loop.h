@@ -22,8 +22,19 @@ void appInit(void);
 void appLoop(void);
 
 // CubeMX USER CODE 中断入口
+void appLeftEncoder(void);
+void appRightEncoder(void);
+void appControlTimer(void);
+void appImuReady(void);
 void appWheelDma1(void);
-void appWheelDma5(void);
+void appWheelDma3(void);
+void appUart(void);
+void appUartTxDma(void);
+void appUartRxDma(void);
+void appI2cTxDma(void);
+void appI2cRxDma(void);
+void appI2cEvent(void);
+void appI2cError(void);
 void appPendSV(void);
 
 #ifdef __cplusplus

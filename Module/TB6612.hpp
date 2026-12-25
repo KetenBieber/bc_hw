@@ -23,11 +23,8 @@ public:
          GpioInterface &in1, GpioInterface &in2) noexcept
       : pwm_(pwm), channel_(channel), in1_(in1), in2_(in2) {}
   ~TB6612() {
-    if (ready_) {
-      if (IsReady())
-        (void)SetDrive(0);
-      pwm_.UnbindChannel(channel_, this);
-    }
+    if (IsReady())
+      (void)SetDrive(0);
   }
   TB6612(const TB6612 &) = delete;
   TB6612 &operator=(const TB6612 &) = delete;

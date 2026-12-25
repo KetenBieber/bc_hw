@@ -1,3 +1,4 @@
+#include "InterruptGuard.hpp"
 #include "InterruptTiming.hpp"
 #ifdef BC_HW_IRQ_TIMING
 #if BC_HW_SYSTEMVIEW
@@ -6,15 +7,10 @@
 
 namespace {
 // EXTI 优先级为 0，RTT 默认 BASEPRI 无法屏蔽它。记录事件时也要保护写入。
-struct Guard {
-  const std::uint32_t saved{__get_PRIMASK()};
-  Guard() { __disable_irq(); }
-  ~Guard() { __set_PRIMASK(saved); }
-};
 
 std::uint32_t clock_hz{}, completed{};
 
-// 同时读取时间和已完成的 IRQ 周期，调用者持有 Guard。
+// 同时读取时间和已完成的 IRQ 周期，调用者持有 InterruptGuard。
 IrqStamp Snapshot() noexcept { return {DWT->CYCCNT, completed}; }
 } // namespace
 
@@ -30,13 +26,13 @@ BspStatus InterruptTiming::Start(const DWTInterface &clock,
 #else
   (void)describe;
 #endif
-  Guard lock;
+  InterruptGuard lock;
   clock_hz = hz;
   return BspStatus::Ok;
 }
 
 extern "C" IrqStamp IrqTimingEnter(void) {
-  Guard lock;
+  InterruptGuard lock;
   if (!clock_hz)
     return {};
   const auto stamp = Snapshot();
@@ -47,7 +43,7 @@ extern "C" IrqStamp IrqTimingEnter(void) {
 }
 
 extern "C" void IrqTimingExit(IrqStamp stamp) {
-  Guard lock;
+  InterruptGuard lock;
   if (!clock_hz)
     return;
 #if BC_HW_SYSTEMVIEW
@@ -59,7 +55,7 @@ extern "C" void IrqTimingExit(IrqStamp stamp) {
 
 InterruptTiming::InterruptTiming(TaskTiming &report, unsigned marker) noexcept
     : report_(report) {
-  Guard lock;
+  InterruptGuard lock;
 #if BC_HW_SYSTEMVIEW
   marker_ = marker;
   if (marker_ && clock_hz)
@@ -71,7 +67,7 @@ InterruptTiming::InterruptTiming(TaskTiming &report, unsigned marker) noexcept
 }
 
 InterruptTiming::~InterruptTiming() {
-  Guard lock;
+  InterruptGuard lock;
   if (!clock_hz)
     return;
   const auto end = Snapshot();

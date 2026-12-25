@@ -101,7 +101,7 @@ while(true){
 | WCET      | 待测，你提供的耗时接近 1 ms                    |
 | Blocking  | 姿态更新目前连续执行                           |
 | Overrun   | 合并积压的 DRDY，统计丢失                      |
-| Ownership | ImuApp、ImuSampler、GyroEstimator 各自维护状态 |
+| Ownership | ImuApp 维护事件和采集状态，GyroEstimator 维护姿态状态 |
 | Input     | 原始六轴数据、DRDY 序号和时间戳                |
 | Output    | 姿态快照，当前设置了 6 ms 新鲜度判断           |
 

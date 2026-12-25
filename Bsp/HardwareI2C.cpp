@@ -1,146 +1,82 @@
-/**
- * @file HardwareI2C.cpp
- * @author Keten (2863861004@qq.com)
- * @brief 硬件I2C接口
- * @version 0.1
- * @date 2026-12-22
- *
- * @copyright Copyright (c) 2026
- *
- */
+#include "ByteDma.hpp"
+#include "InterruptGuard.hpp"
+#include "SystemTick.h"
 #include "HardwareI2C.hpp"
-#include "HalStatus.hpp"
-#include "main.h"
-#include <initializer_list>
+#include "stm32f1xx_ll_i2c.h"
 
 namespace {
-// 前台用短临界区与同抢占优先级的 DMA/EV/ER ISR 交接状态。
-struct InterruptGuard {
-  const std::uint32_t mask = __get_PRIMASK();
-  InterruptGuard() { __disable_irq(); }
-  ~InterruptGuard() { __set_PRIMASK(mask); }
-};
-
 constexpr std::uint32_t kTimeoutMs = 4;
+constexpr auto kErrors = I2C_SR1_BERR | I2C_SR1_ARLO | I2C_SR1_AF | I2C_SR1_OVR;
 
-BspStatus TransferStatus(I2C_HandleTypeDef &handle,
-                         HAL_StatusTypeDef status) noexcept {
-  // HAL_BUSY 可能发生在 HAL 清除上次 ErrorCode 之前。
-  if (status != HAL_ERROR)
-    return FromHalStatus(status);
-  const auto error = HAL_I2C_GetError(&handle);
-  if (error & HAL_I2C_ERROR_TIMEOUT)
-    return BspStatus::Timeout;
-  if (error == HAL_I2C_ERROR_AF)
-    return BspStatus::NoAck;
-  return BspStatus::HardwareError;
+bool Valid(HardwareI2C::Pin p) noexcept {
+  return IS_GPIO_ALL_INSTANCE(p.port) && p.mask && !(p.mask & (p.mask - 1U));
+}
+
+// F1 输出模式 CNF[1] 选择普通/复用，保留开漏位与 MX 配置的速度。
+void Alternate(HardwareI2C::Pin pin, bool enable) noexcept {
+  const auto index = __builtin_ctz(pin.mask);
+  auto &cr = index < 8 ? pin.port->CRL : pin.port->CRH;
+  const auto bit = 8U << (4 * (index % 8));
+  InterruptGuard guard;
+  if (enable)
+    cr |= bit;
+  else
+    cr &= ~bit;
 }
 } // namespace
 
 HardwareI2C::~HardwareI2C() {
-  InterruptGuard guard;
-  if (IsInitialized())
-    owner_ = nullptr;
+  if (initialized_ && state_ != State::Idle) {
+    InterruptGuard guard;
+    StopRequests();
+    ResetPeripheral();
+  }
 }
 
 BspStatus HardwareI2C::Init() noexcept {
-  if (IsInitialized()) {
-    InterruptGuard guard;
-    return state_ == State::Fault ? BspStatus::HardwareError : BspStatus::Ok;
-  }
-  if (!handle_.Instance || handle_.State == HAL_I2C_STATE_RESET)
+  if (initialized_)
+    return BspStatus::Ok;
+  if (!config_.i2c || !(config_.i2c->CR1 & I2C_CR1_PE))
     return BspStatus::NotInitialized;
-  if (handle_.Instance != I2C1 ||
-      handle_.Init.AddressingMode != I2C_ADDRESSINGMODE_7BIT)
+  if (!ByteDma::Configured(config_.rx, 0U) || !ByteDma::Configured(config_.tx, DMA_CCR_DIR) ||
+      ((delay_ || now_) &&
+       (!delay_ || !now_ || !Valid(config_.scl) || !Valid(config_.sda))))
     return BspStatus::InvalidConfiguration;
-  if (owner_)
-    return BspStatus::ResourceConflict;
-  if (!DmaLinked())
-    return BspStatus::InvalidConfiguration;
-  if (handle_.State != HAL_I2C_STATE_READY)
-    return BspStatus::Busy;
-  InterruptGuard guard;
-  owner_ = this;
+  initialized_ = true;
   return BspStatus::Ok;
-}
-
-BspStatus HardwareI2C::Check(std::uint8_t address, const void *data,
-                             std::uint16_t length) noexcept {
-  if (!IsInitialized())
-    return BspStatus::NotInitialized;
-  if (address > 0x7f || !data || !length)
-    return BspStatus::InvalidArgument;
-  {
-    InterruptGuard guard;
-    if (state_ == State::Fault)
-      return BspStatus::HardwareError;
-    if (state_ != State::Idle || handle_.State != HAL_I2C_STATE_READY)
-      return BspStatus::Busy;
-  }
-  return EnsureBusIdle();
-}
-
-BspStatus HardwareI2C::EnsureBusIdle() noexcept {
-  // F1 HAL 可在 STOP 尚未发完时返回。连续访问寄存器时，等上一笔释放总线。
-  // 不用单个 tick 边界判超时，否则恰好跨毫秒的正常 STOP 仍可能被误判。
-  const auto start = HAL_GetTick();
-  for (unsigned polls = 0; polls < 4096U; ++polls) {
-    if (__HAL_I2C_GET_FLAG(&handle_, I2C_FLAG_BUSY) == RESET)
-      return BspStatus::Ok;
-    if (HAL_GetTick() - start >= 2U)
-      break;
-  }
-  // 只处理单主机、空闲 DMA 的卡线。禁止在正常传输或 SCL 被拉低时发脉冲。
-  if (!delay_ || !now_ || !DmaLinked() ||
-      handle_.hdmarx->State != HAL_DMA_STATE_READY ||
-      handle_.hdmatx->State != HAL_DMA_STATE_READY ||
-      !(AFIO->MAPR & AFIO_MAPR_I2C1_REMAP) ||
-      (GPIOB->IDR & (GPIO_PIN_8 | GPIO_PIN_9)) != GPIO_PIN_8)
-    return BspStatus::Busy;
-  ++clear_attempts_;
-  const auto result = Reinitialize(true);
-  last_clear_ = result;
-  if (IsOk(result))
-    ++clear_successes_;
-  return result;
 }
 
 BspStatus HardwareI2C::ReadRegister(std::uint8_t address, std::uint8_t reg,
                                     std::uint8_t *data,
                                     std::uint16_t length) noexcept {
-  const auto status = Check(address, data, length);
-  if (!IsOk(status))
-    return status;
-  return TransferStatus(handle_, HAL_I2C_Mem_Read(&handle_, address << 1, reg,
-                                                  I2C_MEMADD_SIZE_8BIT, data,
-                                                  length, kTimeoutMs));
+  if (__get_PRIMASK())
+    return BspStatus::Busy;
+  return Wait(BeginReadRegister(address, reg, data, length, kTimeoutMs));
 }
 
 BspStatus HardwareI2C::WriteRegister(std::uint8_t address, std::uint8_t reg,
                                      const std::uint8_t *data,
                                      std::uint16_t length) noexcept {
-  const auto status = Check(address, data, length);
-  if (!IsOk(status))
-    return status;
-  // F1 HAL 的发送接口不带 const，阻塞写只读取调用方数据。
-  return TransferStatus(
-      handle_,
-      HAL_I2C_Mem_Write(&handle_, address << 1, reg, I2C_MEMADD_SIZE_8BIT,
-                        const_cast<std::uint8_t *>(data), length, kTimeoutMs));
+  if (__get_PRIMASK())
+    return BspStatus::Busy;
+  return Wait(BeginWriteRegister(address, reg, data, length, kTimeoutMs));
 }
 
-bool HardwareI2C::DmaLinked() const noexcept {
-  const auto *rx = handle_.hdmarx;
-  const auto *tx = handle_.hdmatx;
-  return rx && tx && rx->Parent == &handle_ && tx->Parent == &handle_ &&
-         rx->Instance == DMA1_Channel7 && tx->Instance == DMA1_Channel6;
+BspStatus HardwareI2C::Wait(BspStatus start) noexcept {
+  if (!IsOk(start))
+    return start;
+  BspStatus result;
+  while (!TakeResult(result)) {
+    // 前台保持 IRQ 开放，TakeResult 按同一笔事务的毫秒期限中止。
+  }
+  return result;
 }
 
 BspStatus HardwareI2C::BeginReadRegister(std::uint8_t address, std::uint8_t reg,
                                          std::uint8_t *data,
                                          std::uint16_t length,
                                          std::uint32_t timeout_ms) noexcept {
-  return Begin(Event::Rx, address, reg, data, length, timeout_ms);
+  return Begin(address, reg, data, nullptr, length, timeout_ms);
 }
 
 BspStatus HardwareI2C::BeginWriteRegister(std::uint8_t address,
@@ -148,192 +84,229 @@ BspStatus HardwareI2C::BeginWriteRegister(std::uint8_t address,
                                           const std::uint8_t *data,
                                           std::uint16_t length,
                                           std::uint32_t timeout_ms) noexcept {
-  // HAL 签名不带 const，TX 只读源缓冲区。
-  return Begin(Event::Tx, address, reg, const_cast<std::uint8_t *>(data),
-               length, timeout_ms);
+  return Begin(address, reg, nullptr, data, length, timeout_ms);
 }
 
-BspStatus HardwareI2C::Begin(Event direction, std::uint8_t address,
-                             std::uint8_t reg, std::uint8_t *data,
+BspStatus HardwareI2C::Begin(std::uint8_t address, std::uint8_t reg,
+                             std::uint8_t *rx, const std::uint8_t *tx,
                              std::uint16_t length,
                              std::uint32_t timeout_ms) noexcept {
-  const auto check = Check(address, data, length);
-  if (!IsOk(check))
-    return check;
-  if (!timeout_ms)
+  if (!initialized_)
+    return BspStatus::NotInitialized;
+  if (address > 0x7f || (!rx && !tx) || !length || !timeout_ms)
     return BspStatus::InvalidArgument;
-  if (!DmaLinked())
-    return BspStatus::InvalidConfiguration;
-  if (handle_.hdmarx->State != HAL_DMA_STATE_READY ||
-      handle_.hdmatx->State != HAL_DMA_STATE_READY)
+  if (state_ != State::Idle)
     return BspStatus::Busy;
-
-  // F1 等待总线到限时以 |= 追加超时位，锁忙时不改 ErrorCode。
-  // 此处独占且空闲，清除旧超时位，使 HAL_BUSY 只按本次证据分类。
-  handle_.ErrorCode &= ~HAL_I2C_ERROR_TIMEOUT;
-  started_ms_ = HAL_GetTick();
+  const auto status = EnsureBusIdle();
+  if (!IsOk(status))
+    return status;
+  rx_ = rx;
+  tx_ = tx;
+  length_ = length;
+  address_ = address << 1;
+  reg_ = reg;
+  started_ms_ = GetMilliseconds();
   timeout_ms_ = timeout_ms;
-  const bool read = direction == Event::Rx;
-  HAL_StatusTypeDef status;
-  if (read) {
-    // HAL 借用发送缓冲区直到 BTF，不能传局部变量 reg 的地址。
-    register_address_ = reg;
-    device_address_ = address << 1;
-    read_data_ = data;
-    read_length_ = length;
-    state_.store(State::SendingRegister, std::memory_order_release);
-    status = HAL_I2C_Master_Seq_Transmit_IT(
-        &handle_, device_address_, &register_address_, 1, I2C_FIRST_FRAME);
-  } else {
-    state_.store(State::Writing, std::memory_order_release);
-    status = HAL_I2C_Mem_Write_DMA(&handle_, address << 1, reg,
-                                   I2C_MEMADD_SIZE_8BIT, data, length);
-  }
-  // 回调可能先于启动函数返回，成功时不再写 state_。
-  if (status == HAL_OK)
-    return BspStatus::Ok;
-  hal_error_ = HAL_I2C_GetError(&handle_);
-  if (status == HAL_BUSY && (hal_error_ & HAL_I2C_ERROR_TIMEOUT))
-    return Recover(BspStatus::Timeout);
-  return Recover(TransferStatus(handle_, status));
+  auto *i2c = config_.i2c;
+  InterruptGuard guard;
+  state_ = State::Address;
+  i2c->CR1 |= I2C_CR1_ACK;
+  i2c->CR2 |= I2C_CR2_ITEVTEN | I2C_CR2_ITERREN;
+  LL_I2C_GenerateStartCondition(i2c);
+  return BspStatus::Ok;
 }
 
-void HardwareI2C::OnInterrupt(I2C_HandleTypeDef *handle, Event event) noexcept {
-  auto *bus = owner_;
-  if (!bus || &bus->handle_ != handle)
+void HardwareI2C::OnEventInterrupt() noexcept {
+  auto *i2c = config_.i2c;
+  const auto state = state_.load();
+  if (state == State::Idle || state == State::Done)
     return;
-  const auto state = bus->state_.load(std::memory_order_acquire);
-  if (event == Event::RegisterSent) {
-    if (state != State::SendingRegister)
-      return;
-    // FIRST_FRAME 不发送 STOP。若 STOP 异常挂起，禁止进入 HAL 的 BUSY 等待。
-    if (handle->Instance->CR1 & I2C_CR1_STOP) {
-      bus->result_ = BspStatus::HardwareError;
-    } else {
-      bus->state_.store(State::Reading, std::memory_order_release);
-      // F1 短读使用 IT 处理 ACK/POS/STOP，其余帧由 DMA 接收。
-      const auto receive = bus->read_length_ <= 2 ? HAL_I2C_Master_Seq_Receive_IT
-                                                 : HAL_I2C_Master_Seq_Receive_DMA;
-      const auto status = receive(handle, bus->device_address_, bus->read_data_,
-                                  bus->read_length_, I2C_LAST_FRAME);
-      if (status == HAL_OK)
-        return;
-      bus->result_ = TransferStatus(*handle, status);
-    }
-  } else if ((event == Event::Rx && state == State::Reading) ||
-             (event == Event::Tx && state == State::Writing) ||
-             (event == Event::Error && (state == State::SendingRegister ||
-                                       state == State::Reading ||
-                                       state == State::Writing))) {
-    bus->result_ = TransferStatus(
-        *handle, event == Event::Error || HAL_I2C_GetError(handle) ? HAL_ERROR : HAL_OK);
-  } else {
+  const auto sr = i2c->SR1;
+  if (sr & kErrors) {
+    OnErrorInterrupt();
     return;
   }
-  bus->hal_error_ = HAL_I2C_GetError(handle);
-  bus->state_.store(State::Done, std::memory_order_release);
+  if (sr & I2C_SR1_SB) {
+    LL_I2C_TransmitData8(i2c, address_ | (state == State::Restart));
+  } else if (sr & I2C_SR1_ADDR) {
+    if (state == State::Address) {
+      LL_I2C_ClearFlag_ADDR(i2c);
+      LL_I2C_TransmitData8(i2c, reg_);
+      state_ = State::Register;
+    } else if (state == State::Restart && length_ == 1) {
+      // RM0008 EV6_1：先撤 ACK，清 ADDR 后立即请求 STOP。
+      InterruptGuard guard;
+      i2c->CR1 &= ~I2C_CR1_ACK;
+      LL_I2C_ClearFlag_ADDR(i2c);
+      LL_I2C_GenerateStopCondition(i2c);
+      state_ = State::Single;
+      i2c->CR2 |= I2C_CR2_ITBUFEN;
+    } else if (state == State::Restart) {
+      // 至少两字节时 LAST 令外设在最后一个字节发 NACK。
+      ByteDma::Start(config_.rx, i2c->DR, rx_, length_);
+      state_ = State::Rx;
+      i2c->CR2 = (i2c->CR2 & ~I2C_CR2_ITEVTEN) | I2C_CR2_DMAEN | I2C_CR2_LAST;
+      LL_I2C_ClearFlag_ADDR(i2c);
+    }
+  } else if (state == State::Single && (sr & I2C_SR1_RXNE)) {
+    *rx_ = LL_I2C_ReceiveData8(i2c);
+    Finish(BspStatus::Ok);
+  } else if (state == State::Register && (sr & I2C_SR1_BTF)) {
+    if (rx_) {
+      state_ = State::Restart;
+      LL_I2C_GenerateStartCondition(i2c);
+    } else {
+      ByteDma::Start(config_.tx, i2c->DR, tx_, length_);
+      state_ = State::Tx;
+      i2c->CR2 = (i2c->CR2 & ~I2C_CR2_ITEVTEN) | I2C_CR2_DMAEN;
+    }
+  } else if (state == State::Drain && (sr & I2C_SR1_BTF)) {
+    LL_I2C_GenerateStopCondition(i2c);
+    Finish(BspStatus::Ok);
+  }
+}
+
+void HardwareI2C::OnErrorInterrupt() noexcept {
+  const auto state = state_.load();
+  if (state == State::Idle || state == State::Done)
+    return;
+  auto *i2c = config_.i2c;
+  const auto errors = i2c->SR1 & kErrors;
+  if (!errors)
+    return;
+  i2c->SR1 = ~errors;
+  if (!(errors & I2C_SR1_ARLO) && (i2c->SR2 & I2C_SR2_MSL))
+    LL_I2C_GenerateStopCondition(i2c);
+  Finish(errors == I2C_SR1_AF ? BspStatus::NoAck : BspStatus::HardwareError);
+}
+
+void HardwareI2C::OnRxDmaInterrupt() noexcept {
+  if (!initialized_)
+    return;
+  const auto flags = config_.rx.TakeFlags();
+  if (state_ != State::Rx)
+    return;
+  if (config_.i2c->SR1 & kErrors)
+    OnErrorInterrupt();
+  else if (flags & (DMA_ISR_TCIF1 | DMA_ISR_TEIF1)) {
+    LL_I2C_GenerateStopCondition(config_.i2c);
+    Finish(flags & DMA_ISR_TEIF1 ? BspStatus::HardwareError : BspStatus::Ok);
+  }
+}
+
+void HardwareI2C::OnTxDmaInterrupt() noexcept {
+  if (!initialized_)
+    return;
+  const auto flags = config_.tx.TakeFlags();
+  if (state_ != State::Tx)
+    return;
+  auto *i2c = config_.i2c;
+  if (i2c->SR1 & kErrors)
+    OnErrorInterrupt();
+  else if (flags & DMA_ISR_TEIF1) {
+    LL_I2C_GenerateStopCondition(i2c);
+    Finish(BspStatus::HardwareError);
+  } else if (flags & DMA_ISR_TCIF1) {
+    // DMA TC 只保证 DR 已写入，等 BTF 确认最后一字节和应答。
+    i2c->CR2 &= ~I2C_CR2_DMAEN;
+    ByteDma::Stop(config_.tx);
+    state_ = State::Drain;
+    i2c->CR2 |= I2C_CR2_ITEVTEN;
+  }
+}
+
+void HardwareI2C::StopRequests() noexcept {
+  config_.i2c->CR2 &= ~(I2C_CR2_DMAEN | I2C_CR2_LAST | I2C_CR2_ITBUFEN |
+                        I2C_CR2_ITEVTEN | I2C_CR2_ITERREN);
+  ByteDma::Stop(config_.rx);
+  ByteDma::Stop(config_.tx);
+}
+
+void HardwareI2C::Finish(BspStatus status) noexcept {
+  StopRequests();
+  result_ = status;
+  state_ = State::Done;
 }
 
 bool HardwareI2C::TakeResult(BspStatus &result) noexcept {
-  const auto state = state_.load(std::memory_order_acquire);
-  if (state == State::Idle || state == State::Fault || state == State::Recovering)
+  const auto state = state_.load();
+  if (state == State::Idle)
     return false;
-  const auto now = HAL_GetTick();
-  if (state != State::Done && now - started_ms_ < timeout_ms_)
+  const bool expired = GetMilliseconds() - started_ms_ >= timeout_ms_;
+  if (state != State::Done && !expired)
     return false;
   {
-    // 快照后可能已完成。到限与回调竞争时，优先交付已释放总线的结果。
     InterruptGuard guard;
-    if (state_.load(std::memory_order_acquire) == State::Done) {
-      if (!IsOk(result_)) {
-        result = result_;
-      } else if (handle_.State != HAL_I2C_STATE_READY) {
-        result = BspStatus::HardwareError;
-      } else {
-        // HAL posts completion immediately after requesting STOP. A full
-        // DMA buffer can still contain repeated DR reads with BUSY stuck.
-        if (__HAL_I2C_GET_FLAG(&handle_, I2C_FLAG_BUSY) == RESET) {
-          result = BspStatus::Ok;
-          state_ = State::Idle;
-          return true;
-        }
-        if (now - started_ms_ < timeout_ms_)
-          return false;
-        result = BspStatus::Timeout;
-      }
+    if (state_ == State::Done && !IsOk(result_)) {
+      result = result_;
+    } else if (state_ == State::Done &&
+               !LL_I2C_IsActiveFlag_BUSY(config_.i2c) &&
+               !(config_.i2c->CR1 & I2C_CR1_STOP)) {
+      result = BspStatus::Ok;
+      state_ = State::Idle;
+      return true;
+    } else if (!expired) {
+      return false;
     } else {
+      StopRequests();
       result = BspStatus::Timeout;
-      hal_error_ = HAL_I2C_GetError(&handle_);
     }
-    state_ = State::Recovering;
+    state_ = State::Idle;
   }
-  result = Recover(result);
+  // NACK 或 DMA 错误可能刚请求 STOP。给硬件同预检的释放窗口，
+  // 避免立即 SWRST 截断 STOP。挂死时仍能有界地退出。
+  const auto start = GetMilliseconds();
+  for (unsigned n = 0; n < 4096U && (config_.i2c->CR1 & I2C_CR1_STOP); ++n)
+    if (GetMilliseconds() - start >= 2U)
+      break;
+  ResetPeripheral();
+  (void)EnsureBusIdle(); // 本次错误仍交付，不自动重放写入
   return true;
 }
 
-BspStatus HardwareI2C::ClearLines() noexcept {
-  // HAL MSP 已释放 I2C1 引脚。先预置高电平，再切开漏，避免主动拉低。
-  GPIO_InitTypeDef pins{};
-  pins.Pin = GPIO_PIN_8 | GPIO_PIN_9;
-  pins.Mode = GPIO_MODE_OUTPUT_OD;
-  pins.Pull = GPIO_NOPULL;
-  pins.Speed = GPIO_SPEED_FREQ_HIGH;
-  GPIOB->BSRR = pins.Pin;
-  HAL_GPIO_Init(GPIOB, &pins);
-  SoftwareI2C lines{GPIOB, GPIO_PIN_8, GPIOB, GPIO_PIN_9, delay_, now_};
-  return lines.Init(); // 复用最多 9 个 SCL 脉冲、时钟拉伸检查和 STOP
+void HardwareI2C::ResetPeripheral() noexcept {
+  auto *i2c = config_.i2c;
+  const auto freq = i2c->CR2, ccr = i2c->CCR, rise = i2c->TRISE,
+             own = i2c->OAR1;
+  LL_I2C_EnableReset(i2c);
+  LL_I2C_DisableReset(i2c);
+  i2c->CR2 = freq;
+  i2c->CCR = ccr;
+  i2c->TRISE = rise;
+  i2c->OAR1 = own;
+  i2c->CR1 = I2C_CR1_PE | I2C_CR1_ACK;
 }
 
-BspStatus HardwareI2C::Recover(BspStatus reason) noexcept {
-  if (!IsOk(Reinitialize(false)))
-    return BspStatus::HardwareError;
-  // 卡线时可能没有下一次 DRDY。前台在这里完成一次检查，清线结果
-  // 单独记录，不能把失败的事务改报成功，也不能重放写入。
-  if (delay_ && now_)
-    (void)EnsureBusIdle();
-  return reason;
-}
-
-BspStatus HardwareI2C::Reinitialize(bool clear_lines) noexcept {
-  // F1 前缀失败可能遗留 Lock，DMA TE 可能仍使能请求。先隔离中断和
-  // 两个独占通道，再由 MSP DeInit 清标志并重建链接，不依赖异步 abort。
-  {
-    InterruptGuard guard;
-    state_ = State::Recovering;
-    __HAL_I2C_DISABLE_IT(&handle_, I2C_IT_EVT | I2C_IT_ERR | I2C_IT_BUF);
-    for (auto *dma : {handle_.hdmarx, handle_.hdmatx}) {
-      __HAL_DMA_DISABLE_IT(dma, DMA_IT_TC | DMA_IT_HT | DMA_IT_TE);
-      __HAL_DMA_DISABLE(dma);
-    }
+BspStatus HardwareI2C::EnsureBusIdle() noexcept {
+  const auto start = GetMilliseconds();
+  for (unsigned polls = 0; polls < 4096U; ++polls) {
+    if (!LL_I2C_IsActiveFlag_BUSY(config_.i2c) &&
+        !(config_.i2c->CR1 & I2C_CR1_STOP))
+      return BspStatus::Ok;
+    if (GetMilliseconds() - start >= 2U)
+      break;
   }
-  const bool released = HAL_I2C_DeInit(&handle_) == HAL_OK;
-  auto result = released && clear_lines ? ClearLines() : BspStatus::Ok;
-  // 清线失败也必须交还引脚，恢复 CubeMX 的复用开漏、DMA 和 NVIC。
-  const bool ready = released && HAL_I2C_Init(&handle_) == HAL_OK &&
-                     DmaLinked() && handle_.State == HAL_I2C_STATE_READY &&
-                     handle_.hdmarx->State == HAL_DMA_STATE_READY &&
-                     handle_.hdmatx->State == HAL_DMA_STATE_READY;
-  if (ready && clear_lines && IsOk(result)) {
-    delay_(5U); // 复用开漏恢复后留出总线空闲时间，再检查线电平和 BUSY。
-    constexpr auto pins = GPIO_PIN_8 | GPIO_PIN_9;
-    if ((GPIOB->IDR & pins) != pins ||
-        __HAL_I2C_GET_FLAG(&handle_, I2C_FLAG_BUSY) != RESET)
-      result = BspStatus::Busy;
-  }
-  InterruptGuard guard;
-  state_ = ready ? State::Idle : State::Fault;
-  return ready ? result : BspStatus::HardwareError;
-}
-
-extern "C" void HAL_I2C_MasterTxCpltCallback(I2C_HandleTypeDef *handle) {
-  HardwareI2C::OnInterrupt(handle, HardwareI2C::Event::RegisterSent);
-}
-extern "C" void HAL_I2C_MasterRxCpltCallback(I2C_HandleTypeDef *handle) {
-  HardwareI2C::OnInterrupt(handle, HardwareI2C::Event::Rx);
-}
-extern "C" void HAL_I2C_MemTxCpltCallback(I2C_HandleTypeDef *handle) {
-  HardwareI2C::OnInterrupt(handle, HardwareI2C::Event::Tx);
-}
-extern "C" void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *handle) {
-  HardwareI2C::OnInterrupt(handle, HardwareI2C::Event::Error);
+  const auto scl = config_.scl, sda = config_.sda;
+  if (!delay_ || !(scl.port->IDR & scl.mask) || (sda.port->IDR & sda.mask))
+    return BspStatus::Busy;
+  ++clear_attempts_;
+  LL_I2C_Disable(config_.i2c);
+  scl.port->BSRR = scl.mask;
+  sda.port->BSRR = sda.mask;
+  Alternate(scl, false);
+  Alternate(sda, false);
+  SoftwareI2C lines{scl.port, scl.mask, sda.port, sda.mask, delay_, now_};
+  auto result = lines.Init();
+  Alternate(scl, true);
+  Alternate(sda, true);
+  ResetPeripheral();
+  delay_(5);
+  if (IsOk(result) &&
+      (!(scl.port->IDR & scl.mask) || !(sda.port->IDR & sda.mask) ||
+       LL_I2C_IsActiveFlag_BUSY(config_.i2c)))
+    result = BspStatus::Busy;
+  last_clear_ = result;
+  if (IsOk(result))
+    ++clear_successes_;
+  return result;
 }

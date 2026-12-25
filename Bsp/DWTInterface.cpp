@@ -11,6 +11,7 @@
  * @note :
  * @versioninfo :
  */
+#include "InterruptGuard.hpp"
 #include "DWTInterface.hpp"
 
 #include <limits>
@@ -34,7 +35,7 @@ void EnsureCycleCounterRunning() noexcept {
 BspStatus DWTInterface::Init(std::uint32_t cpu_frequency_hz) noexcept {
 
   if (cpu_frequency_hz == 0U) {
-    cpu_frequency_hz = HAL_RCC_GetHCLKFreq();
+    cpu_frequency_hz = SystemCoreClock;
   }
 
   if (cpu_frequency_hz == 0U) {
@@ -207,25 +208,21 @@ DWTInterface::CaptureCycleCount(std::uint32_t *raw_count) noexcept {
   // The short critical section makes wrap state consistent across task/ISR
   // callers on this single-core Cortex-M3. NMI must not call this interface.
   EnsureCycleCounterRunning();
-  const std::uint32_t saved_primask = __get_PRIMASK();
-  __disable_irq();
-
-  const std::uint32_t current_cycle = DWT->CYCCNT;
-  if (current_cycle < last_cycle_count_) {
-    ++wrap_count_;
+  std::uint32_t current_cycle, wraps;
+  {
+    InterruptGuard guard;
+    current_cycle = DWT->CYCCNT;
+    if (current_cycle < last_cycle_count_)
+      ++wrap_count_;
+    last_cycle_count_ = current_cycle;
+    wraps = wrap_count_;
   }
-  last_cycle_count_ = current_cycle;
-
-  const std::uint64_t extended_cycles =
-      (static_cast<std::uint64_t>(wrap_count_) << 32U) | current_cycle;
-
-  __set_PRIMASK(saved_primask);
 
   if (raw_count != nullptr) {
     *raw_count = current_cycle;
   }
 
-  return extended_cycles;
+  return (static_cast<std::uint64_t>(wraps) << 32U) | current_cycle;
 }
 
 void DWTInterface::BusyWaitCycles(std::uint64_t cycles) const noexcept {

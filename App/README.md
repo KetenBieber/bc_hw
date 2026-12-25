@@ -1,9 +1,11 @@
 # 固件入口和构建
 
-仓库仅构建 Vehicle 固件 `bc_hw`。首次构建先初始化 Fusion 和 [DAQP](../third_party/README.md) 子模块。当前轮速闭环仍使用 PID。
+仓库仅构建 Vehicle 固件 `bc_hw`。首次构建只需初始化 Fusion。当前轮速闭环仍使用 PID，默认不编译 [DAQP](../third_party/README.md)。
+
+Vehicle 默认启动 [Type-C 串口 USART1](../.agent/UartPort.md)，PA9 发、PA10 收，2000000、8N1。前台按收到的字节原样回显，不附加换行，不解释指令。
 
 ```powershell
-git submodule update --init third_party/Fusion third_party/daqp
+git submodule update --init third_party/Fusion
 cmake --preset Debug
 cmake --build --preset Debug
 ```
@@ -12,17 +14,18 @@ Release 使用同名目标，将上述 Debug 换成 Release。输出位于 build
 
 | 目标 | 入口 | 观察和验收 |
 |---|---|---|
-| bc_hw | [正式应用](Vehicle/main_loop.cpp) | 双轮 DMA 每 5 ms 配对一次，由 PendSV 更新轮速。姿态由 PA12 独立触发。查看 Hardware::left_motor、Hardware::right_motor、imu_data 和 gyro.latest_。左轮 left_driver（TIM1 CH4）配 left_encoder（TIM2），右轮 right_driver（TIM1 CH1）配 right_encoder（TIM4）；PWM 初值为 0，轮速目标由全局 target_left_rpm / target_right_rpm 设定（rpm，前进为正），目标为零时仍执行 PID。两桥原始负命令均对应前进，策略网络未接入 |
+| bc_hw | [正式应用](Vehicle/main_loop.cpp) | 双轮 DMA 每 5 ms 配对一次，由 PendSV 更新轮速。姿态由 PA12 独立触发。查看 Hardware::left_motor、Hardware::right_motor、imu_data 和 gyro.latest_。左轮 left_driver（TIM1 CH4）配 left_encoder（TIM2），右轮 right_driver（TIM1 CH1）配 right_encoder（TIM4）；PWM 初值为 0，轮速目标由 MotorApp::SetTargets 成对提交（rpm，前进为正），目标为零时仍执行 PID。两桥原始负命令均对应前进，策略网络未接入 |
 
 Debug 和 Release 的前台均持续轮询 IMU。验证方式见[主机回归](../tests/README.md)。
 
 ## Vehicle 在启动控制节拍前建立反馈并将输出清零
 
-[平台入口](../Core/Src/main.c) 完成 GPIO、DMA、TIM1 至 TIM4、I²C1 和 ADC1 的 CubeMX 初始化后，调用一次 [appInit](Vehicle/main_loop.cpp)。启动顺序由应用入口决定，每组硬件的操作在 [Hardware.cpp](Vehicle/Hardware.cpp) 中实现。
+[平台入口](../Core/Src/main.c) 完成 GPIO、DMA、TIM1 至 TIM4、I²C1、USART1 和 ADC1 的 CubeMX 初始化后，调用一次 [appInit](Vehicle/main_loop.cpp)。启动顺序由应用入口决定，每组硬件的操作在 [Hardware.cpp](Vehicle/Hardware.cpp) 中实现。
 
 | 调试器中的 `app_init_stage` | 该阶段执行的操作 |
 |---|---|
 | `Platform` | 启动电池 ADC，核对 TIM3 更新频率，初始化 DWT 和 I²C 总线 |
+| `InterruptTiming`（启用时）、`Uart`、`UartRx` | 启动中断计时，初始化串口并开启 DMA 空闲接收 |
 | `MotorPins`、`Encoders`、`ControlTimer` | 初始化 PWM、方向引脚、编码器和定时器路由，暂不启动控制节拍 |
 | `MotorZero`、`StartEncoders`、`StartMotors` | 预置两路零占空比，启动编码器，再启动两路 PWM，依次初始化 TB6612 和 MG513Motor |
 | `ImuInterrupt`、`WheelCapture`、`StartControlTimer` | 注册 PA12 数据就绪回调，启用双轮 DMA，启动 TIM3 |
@@ -40,21 +43,11 @@ Debug 和 Release 的前台均持续轮询 IMU。验证方式见[主机回归](.
 - 控制任务在前台调用 `GyroEstimator::Snapshot s{}; if (gyro.ReadForControl(s)) { /* 消费本帧 */ }`。安装未确认或姿态无效时返回 false，禁止沿用上次输出。ISR 不直接读取此对象。当前未接入平衡策略。
 - 调试时查看 imu_data.samples、coalesced、busy、errors、max_read_us 和 gyro.updates、gaps、max_attitude_us。gyro.latest_ 是发布时的快照，读取时的过期检查由 Latest() 执行。观察 attitude.acceleration_ignored、acceleration_recovery、overrange_recovery 和 bias_dps 判断融合状态。
 
-### 手动运动记录
-
-使用与板上 Release 固件匹配的 build/Release/bc_hw.map，在仓库根目录运行 `python App/Vehicle/record_motion.py 602712882 100 build/motion2.csv`。参数为探针序号、秒数和新文件路径。需要 Windows x64 Python 和 PATH 内的 JLink.exe。固定使用当前 STM32F103C8 和 GyroEstimator 内存布局，结构调整后须核对偏移。保持动力隔离，手扶车体，缓慢倾斜、停稳、回正、转向并回转。首次连接前确认运行的是零输出测试固件。
-
-脚本只读取两次一致的快照。ms 为板上事件时间，wx/wy/wz 为去偏角速度（°/s），roll/pitch/yaw 为角度（°）。用 updates 增量和 ms 差求板上频率，gaps 为累计间断次数。CSV 为抽样，valid 为发布时标记，不能代替实时过期判断。比较相对变化，后倾时 pitch、wy 应减小或为负，右转时 yaw 减小、wz 为负。手持无角度基准时仅验证方向和跟踪。
-
-## 单轮开环辨识与手动选段
-
-[系统辨识说明](Vehicle/Identification/README.md)列出了 J-Scope 观测变量、CSV 曲线与手动选段方法，以及两组惯量阶跃的拟合过程。辨识源码仅保留归档，固件和主机回归均不再编译该目录。
-
 ## PendSV 执行速度环，前台管理其他任务
 
-[入口](Vehicle/main_loop.cpp)将 DMA1 通道 1、5 的中断交给同一双轮采集器。每路每 100 点完成一块，后到的一路匹配同序号块后挂起 PendSV。[电机任务](Vehicle/motor_app.cpp)在 PendSV 内完成测速、PID 和输出。前台不要再调用旧的 `MotorApp::Control(tick)`。模式选择与计时见[双轮采样](../.agent/resources/MG513DmaSpeed.md)。
+[入口](Vehicle/main_loop.cpp)将 DMA1 通道 1、3 的中断交给同一双轮采集器。每路每 100 点完成一块，后到的一路匹配同序号块后挂起 PendSV。[电机任务](Vehicle/motor_app.cpp)在 PendSV 内完成测速、PID 和输出。模式选择与计时见[双轮采样](../.agent/resources/MG513DmaSpeed.md)。
 
-前台每轮调用 [ImuApp::Service](Vehicle/imu_app.cpp)。TIM3 暂时维持 5 ms 通知，前台有新通知时依次执行 [BatteryApp::Sample](Vehicle/battery_app.cpp) 和 [ImuApp::Configure](Vehicle/imu_app.cpp)，积压时只执行一次。TIM3 在直接 CNT 模式下还负责请求 PendSV，在 DMA 模式下只监测采集进度。日后改变 TIM3 周期前，需迁移直接 CNT 时基、采集失联检查和前台通知。
+前台每轮依次调用 [ImuApp::Service](Vehicle/imu_app.cpp) 和 [UartApp::Echo](Vehicle/uart_app.cpp)。TIM3 每 5 ms 通知前台。收到新通知时依次执行 `Hardware::uart.Service()`、 [BatteryApp::Sample](Vehicle/battery_app.hpp) 和 [ImuApp::Configure](Vehicle/imu_app.cpp)，积压时只执行一次。TIM3 在直接 CNT 模式下还负责请求 PendSV，在 DMA 模式下只监测采集进度。日后改变 TIM3 周期前，需迁移直接 CNT 时基、采集失联检查和前台通知。
 
 前台用 `MotorApp::SetTargets(left_rpm, right_rpm)` 提交目标。短临界区保护两个值并恢复原中断屏蔽状态。PendSV 读取最近一对已提交目标，独占 PID 和电机输出。禁止在中断中等待前台。
 
@@ -64,19 +57,6 @@ Debug 和 Release 的前台均持续轮询 IMU。验证方式见[主机回归](.
 
 保留调试变量 `target_left_rpm` / `target_right_rpm`（rpm，前进为正），仅供观察。SWD 分两次写入会绕过成对提交保护。[轮速 PID](Vehicle/WheelSpeedController.hpp) 拒绝超过 ±280 rpm 的目标，输出限制为 ±1000‰。零目标仍保留积分。
 
-**手动选择轮速实验**。需要实验时，在 appLoop 的 TIM3 通知分支取消注释 [`ep_set_target();`](Vehicle/motor_app.cpp)。声明见 [motor_app.hpp](Vehicle/motor_app.hpp)。未调用时实验不会运行，链接器可能移除未引用的符号。启用后每拍覆盖双轮目标，调试器通过 SWD 写 32 位无符号变量 `ep_select`，SWO 用于观测。不要再直接写两轮目标。
+[双轮位置观测](../.agent/InterpolatedSpeedEstimator.md) 每 5 ms 更新一次。用匹配固件的 ELF 查看 left_speed_sample 和 right_speed_sample 中的原始、插值和两路 PLL 位置。固件仅发布最新快照，不保存逐点绘图轨迹。
 
-| ep_select | 两轮同向指令 | 计划时长 |
-|---|---|---|
-| 0 或未知编号 | 持续给零目标 | 直到重新选择 |
-| 1 | ep01 多幅值，维持时间交替为 1 s、2 s | 22 s |
-| 2 | ep02 低速，每段 1 s | 13 s |
-| 3 | ep03 非零阶跃，每段 1 s | 11 s |
-| 4 | ep04 正反转，每段 1 s，保留连续零段 | 15 s |
-| 5 | ep05 幅值 30 rpm，0.5、1、2、3、5 Hz 各 5 周期 | 约 20.167 s |
-
-每拍读取一次选择值。切组立即从首段开始，组末保持零目标。重跑同组先写 0，至少等一次实际调用再写回原编号。只改变目标，不清除 PID 历史。零目标不等于断开驱动。
-
-使用 DWT 64 位微秒时间线，72 MHz 下底层计数器约 59.65 s 回绕，须在此之前持续读取以维护时间线。以首次观察到新编号的时刻为起点，漏拍后跳过已结束的段，不补发旧命令。频点从零相位起算。每拍最多检查本组的段数，含正弦计算的 5 ms 预算待实测。
-
-MG513Motor 对两桥取反（原始负命令对应前进）。测速或控制失败时撤销输出并重置两路状态。尚未带载验收。ADC1_IN6 连续转换，Vehicle 每个轮速周期读取最新值 battery_code，采样逻辑见 [battery_app.cpp](Vehicle/battery_app.cpp)。
+MG513Motor 对两桥取反（原始负命令对应前进）。目标越界或 PID 更新失败时，两轮输出清零并复位控制器。尚未带载验收。ADC1_IN6 连续转换，Vehicle 收到前台节拍时读取最新值 battery_code，采样逻辑见 [battery_app.hpp](Vehicle/battery_app.hpp)。

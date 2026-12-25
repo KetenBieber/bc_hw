@@ -13,10 +13,11 @@
  */
 #pragma once
 #include "BspStatus.hpp"
-#include "stm32f1xx_hal.h"
+#include "stm32f1xx.h"
+#include <atomic>
 #include <cstdint>
 
-// CubeMX configures the pin. Only the foreground may change ownership.
+// CubeMX configures the pin. App assigns a unique pin to each object.
 class GpioInterface final {
 public:
   enum class Mode { Input, Output };
@@ -40,12 +41,11 @@ public:
   [[nodiscard]] BspStatus Read(bool &high) const noexcept;
   [[nodiscard]] BspStatus RegisterExti(Callback callback) noexcept;
   void UnregisterExti() noexcept;
-  static void Dispatch(std::uint16_t mask) noexcept;
+  void OnInterrupt() noexcept;
 
 private:
   const Config config_;
   bool initialized_{false};
-  Callback callback_{};
-  inline static GpioInterface *lines_[16]{};
-  inline static std::uint16_t owned_[5]{};
+  static_assert(std::atomic<Callback>::is_always_lock_free);
+  std::atomic<Callback> callback_{nullptr};
 };

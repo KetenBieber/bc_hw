@@ -1,7 +1,7 @@
 /**
- * @file EncoderSpeed.hpp
+ * @file EncoderSpeed.cpp
  * @author Keten (2863861004@qq.com)
- * @brief 编码器m/t法测速
+ * @brief 编码器 M 法和 M/T 法测速
  * @version 0.1
  * @date 2026-12-23
  *
@@ -27,24 +27,20 @@ BspStatus EncoderSpeed::Init() noexcept {
 BspStatus EncoderSpeed::RebaseSpeed() noexcept {
   if (!state_.source || !encoder_.IsRunning())
     return BspStatus::NotInitialized;
-  if (encoder_.ChannelsBusy())
+  if (encoder_.IsCapturing())
     return BspStatus::ResourceConflict;
-  RebaseSpeed(EncoderSample{encoder_.GetAbsoluteCount()});
-  return BspStatus::Ok;
-}
-
-void EncoderSpeed::RebaseSpeed(const EncoderSample &sample) noexcept {
-  SetPosition(sample.count);
+  SetPosition(encoder_.GetAbsoluteCount());
   last_run_ = {};
-  TrackEdges(sample);
+  edges_ = {};
   delta_ = 0;
   elapsed_s_ = state_.rpm = 0;
+  return BspStatus::Ok;
 }
 
 BspStatus EncoderSpeed::Update(float dt_s) noexcept {
   if (!state_.source || !encoder_.IsRunning())
     return BspStatus::NotInitialized;
-  if (encoder_.ChannelsBusy())
+  if (encoder_.IsCapturing())
     return BspStatus::ResourceConflict;
   if (!std::isfinite(dt_s) || dt_s <= 0)
     return BspStatus::InvalidArgument;
@@ -60,19 +56,6 @@ BspStatus EncoderSpeed::Update(float dt_s) noexcept {
   delta_ = delta;
   elapsed_s_ = dt_s;
   state_.rpm = rpm;
-  return BspStatus::Ok;
-}
-
-BspStatus EncoderSpeed::Observe(const EncoderSample &sample,
-                                float dt_s) noexcept {
-  if (!state_.Ready())
-    return BspStatus::NotInitialized;
-  if (!std::isfinite(dt_s) || dt_s <= 0)
-    return BspStatus::InvalidArgument;
-  delta_ = ForwardDelta(sample.count, previous_);
-  elapsed_s_ = dt_s;
-  SetPosition(sample.count);
-  TrackEdges(sample);
   return BspStatus::Ok;
 }
 
@@ -111,9 +94,9 @@ void EncoderSpeed::SetPosition(std::int64_t count) noexcept {
 }
 
 float EncoderSpeed::MRpm() const noexcept {
-  return elapsed_s_ > 0 ? static_cast<float>(delta_) / config_.counts_per_turn *
-                              60.f / elapsed_s_
-                        : 0.f;
+  if (elapsed_s_ > 0)
+    return static_cast<float>(delta_) / config_.counts_per_turn * 60.f / elapsed_s_;
+  return 0.f;
 }
 
 void EncoderSpeed::Observe(const EncoderSample &end, std::int32_t delta,

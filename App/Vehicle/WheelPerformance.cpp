@@ -1,7 +1,6 @@
 #include "WheelPerformance.hpp"
 #include "BoardConfig.hpp"
 
-volatile std::uint32_t wheel_mode_request{kUseVehicleSetup};
 volatile std::uint32_t wheel_perf_reset{};
 WheelPerformance wheel_perf{};
 
@@ -32,9 +31,7 @@ void WheelPerformance::RecordMotor(std::uint32_t speed, std::uint32_t motor,
 }
 
 void WheelPerformance::Reset() noexcept {
-  const auto active = mode;
   *this = {};
-  mode = active;
 }
 
 // DWT 32 位模减，连续窗口需短于一次回绕。release 是第二路 DMA ISR

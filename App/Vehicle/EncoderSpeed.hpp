@@ -9,8 +9,22 @@
  *
  */
 #pragma once
-#include "EncoderSample.hpp"
 #include "MotorState.hpp"
+#include <cstdint>
+
+// 同向连续的正交计数事件，时间单位为参考时钟 tick。
+// has_edge 时首末时刻有效，首末不同时 previous_ticks 有效。
+struct EncoderEdgeRun {
+  std::uint64_t first_ticks{}, previous_ticks{}, last_ticks{};
+  std::uint32_t periods{}, faults{};
+  bool has_edge{}, down{};
+};
+struct EncoderSample {
+  std::int64_t count{}; // 与 GetAbsoluteCount 同一基准
+  EncoderEdgeRun edges{};
+  std::uint64_t now_ticks{};
+  std::uint32_t clock_hz{}; // 未选择计时时为 0
+};
 
 // 每轮一个测速器。直接计数与 DMA 共用位置基准和符号约定。
 class EncoderSpeed final {
@@ -25,7 +39,7 @@ public:
     Waiting,   // 尚无完整周期，包括重新定基和换向
     Fresh,     // 本拍取得一个或多个新周期
     NoNewEdge, // 已有过完整周期，本拍无新周期
-    Lost       // 比较事件重叠、计数或时间不连续
+    Lost       // 计数或时间不连续
   };
   // 已按同一时间轴整理好的区间。查询只读，不推进任何历史。
   struct EdgeWindow {
@@ -52,10 +66,6 @@ public:
   [[nodiscard]] BspStatus RebaseSpeed() noexcept;
   // 单轮普通计数的便捷入口。外部采集用 Observe，不再二次读 CNT。
   [[nodiscard]] BspStatus Update(float dt_s) noexcept;
-  // 外部计时器已经完成快照，按需使用该位置及各边沿。不会主动发布某一种速度。
-  [[nodiscard]] BspStatus Observe(const EncoderSample &sample,
-                                  float dt_s) noexcept;
-  void RebaseSpeed(const EncoderSample &sample) noexcept;
   [[nodiscard]] const EncoderEdgeRun &LastRun() const noexcept {
     return last_run_;
   }
